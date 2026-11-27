@@ -268,6 +268,19 @@ out="$(check_in "$Q" all)"
 has "a rule with a quoted id runs" "$out" "quoted-id,src/num.rs,2,"
 hasnt "editing a shipped rule's copy does not replace it" "$out" "axum-path-syntax,src/num.rs"
 
+# a Cargo package that is not a member (a skill copied into the repo) is not scanned
+F="$(new_crate foreign)"
+setup_in "$F" >/dev/null
+mkdir -p "$F/.claude/skills/tool/src"
+printf '[package]\nname = "tool"\nversion = "0.1.0"\nedition = "2024"\n' >"$F/.claude/skills/tool/Cargo.toml"
+printf '#![allow(warnings)]\n// ast-grep-ignore\npub fn t() {}\n' >"$F/.claude/skills/tool/src/lib.rs"
+out="$(check_in "$F" fast)"; rc=$?
+code "a non-member package does not affect the gate" "$rc" 0 "$out"
+mkdir -p "$F/src/sub" && printf '[package]\nname = "sub"\nversion = "0.1.0"\nedition = "2024"\n' >"$F/src/sub/Cargo.toml"
+printf '#![allow(warnings)]\n' >"$F/src/sub/inner.rs" && printf '#[path = "sub/inner.rs"]\nmod inner;\n' >>"$F/src/main.rs"
+out="$(check_in "$F" fast)"; rc=$?
+code "a member compiling a file from a non-member dir is still scanned" "$rc" 1 "$out"
+
 # ---------- project-owned files survive ----------
 B="$(new_crate brown)"
 printf '# Team rules\n\nKeep it simple.\n' >"$B/CLAUDE.md"; ln -s CLAUDE.md "$B/AGENTS.md"

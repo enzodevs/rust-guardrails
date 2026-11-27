@@ -793,7 +793,7 @@ impl Ctx {
     /// gitignored files count) plus tracked and untracked .rs files.
     fn rust_files(&self) -> Vec<String> {
         let target = PathBuf::from(str_of(&self.meta, "target_directory"));
-        let mut files: BTreeSet<String> = source_files(&self.path_env, &self.root, &target).into_iter().collect();
+        let mut files: BTreeSet<String> = source_files(&self.path_env, &self.root, &self.meta).into_iter().collect();
         for dep in dep_info_sources(&target, &self.root) {
             files.insert(dep);
         }
@@ -1065,13 +1065,14 @@ impl Ctx {
         )
         .unwrap_or(-1);
         let text = fs::read_to_string(&json_log).unwrap_or_default();
+        let members = member_dirs(&self.meta);
         let mut found = Vec::new();
         for line in text.lines() {
             let Ok(v) = serde_json::from_str::<Json>(line) else {
                 continue;
             };
             let file = self.rel(str_of(&v, "file"));
-            if self.is_generated(&file) {
+            if self.is_generated(&file) || in_foreign_package(&self.root, &members, &file) {
                 continue;
             }
             let ln = v.pointer("/range/start/line").and_then(Json::as_u64).unwrap_or(0) + 1;
@@ -1315,8 +1316,40 @@ fn walk_rs(root: &Path, dir: &Path, target: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// Tracked and untracked (not ignored) .rs files, or every .rs file outside a git repo.
-pub fn source_files(path_env: &OsString, root: &Path, target: &Path) -> Vec<String> {
+/// Directories of the workspace's member packages.
+fn member_dirs(meta: &Json) -> Vec<PathBuf> {
+    packages(meta).iter().filter_map(|p| Path::new(str_of(p, "manifest_path")).parent().map(canonical)).collect()
+}
+
+/// True when `rel` sits in a Cargo package that is not a workspace member (a
+/// vendored crate, a tool copied into `.claude/skills/`): cargo never compiles
+/// it, so its lints cannot change this project's results. Files a member does
+/// compile from there still come in through dep-info.
+fn in_foreign_package(root: &Path, members: &[PathBuf], rel: &str) -> bool {
+    let mut dir = root.join(rel);
+    while dir.pop() && dir.starts_with(root) && dir != root {
+        if dir.join("Cargo.toml").is_file() {
+            return !members.contains(&canonical(&dir));
+        }
+    }
+    false
+}
+
+fn canonical(p: &Path) -> PathBuf {
+    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Tracked and untracked (not ignored) .rs files of the workspace's packages,
+/// or every such .rs file outside a git repo.
+pub fn source_files(path_env: &OsString, root: &Path, meta: &Json) -> Vec<String> {
+    let target = PathBuf::from(str_of(meta, "target_directory"));
+    let members = member_dirs(meta);
+    let mut files = listed_rs(path_env, root, &target);
+    files.retain(|f| !in_foreign_package(root, &members, f));
+    files
+}
+
+fn listed_rs(path_env: &OsString, root: &Path, target: &Path) -> Vec<String> {
     let in_git = crate::util::succeeds(cmd(path_env, root, "git").args(["rev-parse", "--git-dir"]));
     let git = output(cmd(path_env, root, "git").args([
         "-c",

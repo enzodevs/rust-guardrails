@@ -501,8 +501,7 @@ fn run(a: &Args) -> Res<u8> {
     let cfg_path = gr.join("config.toml");
     let new_cfg = !cfg_path.is_file();
     if new_cfg {
-        let target = PathBuf::from(str_of(&meta, "target_directory"));
-        let globs = generated_globs(&root, &crate::check::source_files(&s.path_env, &root, &target));
+        let globs = generated_globs(&root, &crate::check::source_files(&s.path_env, &root, &meta));
         s.write(&cfg_path, &config::initial(&globs))?;
         let note = format!("generated = [{}]", globs.join(", "));
         s.act(".rust-guardrails/config.toml", "created", &note);
