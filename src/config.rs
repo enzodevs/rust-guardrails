@@ -44,13 +44,7 @@ pub struct Config {
 fn strings(doc: &DocumentMut, key: &str) -> Vec<String> {
     doc.get(key)
         .and_then(Item::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned).collect())
         .unwrap_or_default()
 }
 
@@ -68,18 +62,9 @@ impl Config {
                 "fix the TOML syntax; see templates/config.toml",
             )
         })?;
-        let raw_mode = doc
-            .get("mode")
-            .and_then(Item::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        let raw_mode = doc.get("mode").and_then(Item::as_str).unwrap_or_default().to_owned();
         let mode = Mode::parse(&raw_mode).ok_or_else(|| {
-            Fail::new(
-                format!(
-                    "mode must be audit or enforce in .rust-guardrails/config.toml (got {raw_mode})"
-                ),
-                "",
-            )
+            Fail::new(format!("mode must be audit or enforce in .rust-guardrails/config.toml (got {raw_mode})"), "")
         })?;
         Ok(Self {
             path: path.to_owned(),
@@ -105,12 +90,8 @@ impl Config {
     }
 
     fn save(&self) -> Res<()> {
-        write_through(&self.path, &self.doc.to_string()).map_err(|e| {
-            Fail::new(
-                format!("cannot write .rust-guardrails/config.toml ({e})"),
-                "",
-            )
-        })
+        write_through(&self.path, &self.doc.to_string())
+            .map_err(|e| Fail::new(format!("cannot write .rust-guardrails/config.toml ({e})"), ""))
     }
 }
 
@@ -118,9 +99,7 @@ impl Config {
 /// brownfield project in enforce.
 pub fn initial(generated: &[String]) -> String {
     let globs = Array::from_iter(generated.iter().map(String::as_str));
-    TEMPLATE
-        .replace("__MODE__", Mode::Audit.as_str())
-        .replace("[__GENERATED__]", &globs.to_string())
+    TEMPLATE.replace("__MODE__", Mode::Audit.as_str()).replace("[__GENERATED__]", &globs.to_string())
 }
 
 #[cfg(test)]
@@ -132,25 +111,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rg-config-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
-        std::fs::write(
-            &path,
-            initial(&["src/models/_entities/**".to_owned(), "a \"q\"".to_owned()]),
-        )
-        .unwrap();
+        std::fs::write(&path, initial(&["src/models/_entities/**".to_owned(), "a \"q\"".to_owned()])).unwrap();
         let mut c = Config::load(&path).unwrap();
         assert_eq!(c.mode, Mode::Audit);
         assert_eq!(c.generated, ["src/models/_entities/**", "a \"q\""]);
-        c.set_enforced(vec!["deny".to_owned(), "unwrap_used".to_owned()])
-            .unwrap();
+        c.set_enforced(vec!["deny".to_owned(), "unwrap_used".to_owned()]).unwrap();
         c.set_mode(Mode::Enforce).unwrap();
         let again = Config::load(&path).unwrap();
         assert_eq!(again.mode, Mode::Enforce);
         assert_eq!(again.enforced, ["deny", "unwrap_used"]);
-        assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("# Test runner")
-        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("# Test runner"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

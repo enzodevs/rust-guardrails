@@ -73,8 +73,7 @@ fn needs_quotes(s: &str) -> bool {
         || s.ends_with([' ', '\t'])
         || matches!(s, "true" | "false" | "null")
         || is_numeric_like(s)
-        || s.chars()
-            .any(|c| matches!(c, ':' | '"' | '\\' | '[' | ']' | '{' | '}' | ',') || c < ' ')
+        || s.chars().any(|c| matches!(c, ':' | '"' | '\\' | '[' | ']' | '{' | '}' | ',') || c < ' ')
         || s.starts_with(['-', '#'])
 }
 
@@ -197,9 +196,7 @@ mod tests {
     #[test]
     fn empty_collections_are_key_brackets() {
         let mut d = Doc::default();
-        d.list("generated", &[])
-            .table("findings", &["a"], &[])
-            .hints(&[]);
+        d.list("generated", &[]).table("findings", &["a"], &[]).hints(&[]);
         assert_eq!(d.finish(), "generated: []\nfindings: []\n");
     }
 
@@ -209,15 +206,8 @@ mod tests {
         d.table(
             "findings",
             &["lint", "line", "message"],
-            &[vec![
-                Cell::from("unwrap_used"),
-                Cell::from(3_u64),
-                Cell::from("used `unwrap()`, here"),
-            ]],
+            &[vec![Cell::from("unwrap_used"), Cell::from(3_u64), Cell::from("used `unwrap()`, here")]],
         );
-        assert_eq!(
-            d.finish(),
-            "findings[1]{lint,line,message}:\n  unwrap_used,3,\"used `unwrap()`, here\"\n"
-        );
+        assert_eq!(d.finish(), "findings[1]{lint,line,message}:\n  unwrap_used,3,\"used `unwrap()`, here\"\n");
     }
 }

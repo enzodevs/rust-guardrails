@@ -18,19 +18,11 @@ pub struct Fail {
 
 impl Fail {
     pub fn new(error: impl Into<String>, help: impl Into<String>) -> Self {
-        Self {
-            error: error.into(),
-            help: help.into(),
-            code: 1,
-        }
+        Self { error: error.into(), help: help.into(), code: 1 }
     }
 
     pub fn usage(error: impl Into<String>, help: impl Into<String>) -> Self {
-        Self {
-            error: error.into(),
-            help: help.into(),
-            code: 2,
-        }
+        Self { error: error.into(), help: help.into(), code: 2 }
     }
 
     pub fn print(&self) -> u8 {
@@ -56,9 +48,7 @@ pub fn progress(msg: &str) {
 }
 
 pub fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
 }
 
 /// Where pinned tools and rust-guardrails builds live.
@@ -66,9 +56,7 @@ pub fn guardrails_home() -> PathBuf {
     if let Some(h) = std::env::var_os("RUST_GUARDRAILS_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(h);
     }
-    home()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".local/share/rust-guardrails")
+    home().unwrap_or_else(|| PathBuf::from("/tmp")).join(".local/share/rust-guardrails")
 }
 
 /// PATH with the pinned tools first.
@@ -91,9 +79,7 @@ pub fn tilde(p: &Path) -> String {
 }
 
 pub fn which(path_env: &OsString, tool: &str) -> Option<PathBuf> {
-    std::env::split_paths(path_env)
-        .map(|d| d.join(tool))
-        .find(|p| is_executable(p))
+    std::env::split_paths(path_env).map(|d| d.join(tool)).find(|p| is_executable(p))
 }
 
 pub fn is_executable(p: &Path) -> bool {
@@ -104,9 +90,7 @@ pub fn is_executable(p: &Path) -> bool {
 /// A command run in `dir` with the pinned tools on PATH.
 pub fn cmd(path_env: &OsString, dir: &Path, program: &str) -> Command {
     let mut c = Command::new(program);
-    c.current_dir(dir)
-        .env("PATH", path_env)
-        .stdin(Stdio::null());
+    c.current_dir(dir).env("PATH", path_env).stdin(Stdio::null());
     c
 }
 
@@ -124,16 +108,11 @@ pub fn run_logged(c: &mut Command, out: &Path, err: Option<&Path>) -> io::Result
 /// Run and capture stdout; None when it cannot start or exits non-zero.
 pub fn output(c: &mut Command) -> Option<String> {
     let out = c.stderr(Stdio::null()).output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 pub fn succeeds(c: &mut Command) -> bool {
-    c.stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    c.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// The last `n` lines of a log on one line, at most 240 characters.

@@ -8,9 +8,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 
-use crate::util::{
-    TempDir, best_effort, cmd, guardrails_home, is_executable, succeeds, tilde, tool_path, which,
-};
+use crate::util::{TempDir, best_effort, cmd, guardrails_home, is_executable, succeeds, tilde, tool_path, which};
 
 const USAGE: &str = "\
 rust-guardrails install-tools: install the pinned tooling from official releases.
@@ -44,14 +42,7 @@ const fn pin(
     sha: &'static str,
     url: &'static str,
 ) -> Pin {
-    Pin {
-        tool,
-        version,
-        platform,
-        pack,
-        sha,
-        url,
-    }
+    Pin { tool, version, platform, pack, sha, url }
 }
 
 /// Install order; versions are at least 7 days old when pinned (supply-chain buffer).
@@ -247,11 +238,7 @@ pub fn main(args: &[String]) -> u8 {
                 return 0;
             }
             other => {
-                return crate::util::Fail::usage(
-                    format!("unknown flag {other}"),
-                    "install-tools.sh [--check]",
-                )
-                .print();
+                return crate::util::Fail::usage(format!("unknown flag {other}"), "install-tools.sh [--check]").print();
             }
         }
     }
@@ -338,12 +325,8 @@ fn from_release(p: &Pin, work: &Path, bin_dir: &Path, log: &mut dyn Write) -> Re
     let download = tmp.join("download");
     best_effort(writeln!(log, "installing {} {}", p.tool, p.version));
     let path_env = tool_path();
-    let fetched = succeeds(
-        cmd(&path_env, work, "curl")
-            .args(["-fsSL", "--retry", "2", "-o"])
-            .arg(&download)
-            .arg(p.url),
-    );
+    let fetched =
+        succeeds(cmd(&path_env, work, "curl").args(["-fsSL", "--retry", "2", "-o"]).arg(&download).arg(p.url));
     if !fetched {
         return Err(format!(
             "download failed for {} {} ({}); check the network and rerun, nothing was installed",
@@ -359,59 +342,29 @@ fn from_release(p: &Pin, work: &Path, bin_dir: &Path, log: &mut dyn Write) -> Re
     }
     let unpacked = match p.pack {
         Pack::Bin => fs::copy(&download, out.join(p.tool)).is_ok(),
-        Pack::Tgz => succeeds(
-            cmd(&path_env, work, "tar")
-                .arg("-xzf")
-                .arg(&download)
-                .arg("-C")
-                .arg(&out),
-        ),
-        Pack::Zip => succeeds(
-            cmd(&path_env, work, "unzip")
-                .arg("-q")
-                .arg(&download)
-                .arg("-d")
-                .arg(&out),
-        ),
+        Pack::Tgz => succeeds(cmd(&path_env, work, "tar").arg("-xzf").arg(&download).arg("-C").arg(&out)),
+        Pack::Zip => succeeds(cmd(&path_env, work, "unzip").arg("-q").arg(&download).arg("-d").arg(&out)),
     };
     if !unpacked {
-        return Err(format!(
-            "could not unpack the {} {} download",
-            p.tool, p.version
-        ));
+        return Err(format!("could not unpack the {} {} download", p.tool, p.version));
     }
-    let file = find_file(&out, p.tool).ok_or_else(|| {
-        format!(
-            "{} binary not found inside the {} {} archive",
-            p.tool, p.tool, p.version
-        )
-    })?;
+    let file = find_file(&out, p.tool)
+        .ok_or_else(|| format!("{} binary not found inside the {} {} archive", p.tool, p.tool, p.version))?;
     {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
     if !runs(&file) {
-        return Err(format!(
-            "{} {} does not run on this machine",
-            p.tool, p.version
-        ));
+        return Err(format!("{} {} does not run on this machine", p.tool, p.version));
     }
     place(&file, bin_dir, p.tool, p.version)
 }
 
 /// No pinned binary hash here: cargo verifies crate checksums against the crates.io index.
-fn from_source(
-    tool: &str,
-    version: &str,
-    work: &Path,
-    bin_dir: &Path,
-    log: &mut dyn Write,
-) -> Result<(), String> {
+fn from_source(tool: &str, version: &str, work: &Path, bin_dir: &Path, log: &mut dyn Write) -> Result<(), String> {
     let path_env = tool_path();
     if which(&path_env, "cargo").is_none() {
-        return Err(format!(
-            "no prebuilt {tool} for this platform and cargo is not installed"
-        ));
+        return Err(format!("no prebuilt {tool} for this platform and cargo is not installed"));
     }
     best_effort(writeln!(
         log,
@@ -451,28 +404,13 @@ fn rustup_components(check_only: bool, log: &mut dyn Write) -> Result<(), String
         return Ok(());
     }
     if check_only {
-        best_effort(writeln!(
-            log,
-            "rustup components missing: {}",
-            missing.join(" ")
-        ));
+        best_effort(writeln!(log, "rustup components missing: {}", missing.join(" ")));
         return Ok(());
     }
-    best_effort(writeln!(
-        log,
-        "installing rustup components: {}",
-        missing.join(" ")
-    ));
-    let ok = cmd(&path_env, &here, "rustup")
-        .args(["component", "add"])
-        .args(&missing)
-        .status()
-        .is_ok_and(|s| s.success());
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("rustup component add {} failed", missing.join(" ")))
-    }
+    best_effort(writeln!(log, "installing rustup components: {}", missing.join(" ")));
+    let ok =
+        cmd(&path_env, &here, "rustup").args(["component", "add"]).args(&missing).status().is_ok_and(|s| s.success());
+    if ok { Ok(()) } else { Err(format!("rustup component add {} failed", missing.join(" "))) }
 }
 
 /// Install every pinned tool; prints a TOON summary to `out`, progress to stderr.
@@ -482,15 +420,8 @@ pub fn install(check_only: bool, out: &mut dyn Write) -> bool {
     let bin_dir = guardrails_home().join("bin");
     let mut d = Doc::default();
     let Some(plat) = platform() else {
-        d.kv(
-            "error",
-            format!(
-                "unsupported platform {}-{}",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ),
-        )
-        .kv("help", "Linux and macOS on x86_64 or aarch64 only");
+        d.kv("error", format!("unsupported platform {}-{}", std::env::consts::OS, std::env::consts::ARCH))
+            .kv("help", "Linux and macOS on x86_64 or aarch64 only");
         best_effort(write!(out, "{}", d.finish()));
         return false;
     };
@@ -513,10 +444,7 @@ pub fn install(check_only: bool, out: &mut dyn Write) -> bool {
     let mut rows = Vec::new();
     let mut errors = Vec::new();
     for (tool, version) in TOOLS {
-        let installed = bin_dir
-            .join(".store")
-            .join(format!("{tool}-{version}"))
-            .join(tool);
+        let installed = bin_dir.join(".store").join(format!("{tool}-{version}")).join(tool);
         let status = if is_executable(&installed) && runs(&installed) {
             have += 1;
             "installed"
@@ -526,8 +454,7 @@ pub fn install(check_only: bool, out: &mut dyn Write) -> bool {
         } else {
             let result = match PINS.iter().find(|p| p.tool == tool && p.platform == plat) {
                 Some(p) => from_release(p, &work.0, &bin_dir, &mut err).map(|()| "new"),
-                None => from_source(tool, version, &work.0, &bin_dir, &mut err)
-                    .map(|()| "new-from-source"),
+                None => from_source(tool, version, &work.0, &bin_dir, &mut err).map(|()| "new-from-source"),
             };
             match result {
                 Ok(s) => {
@@ -541,11 +468,7 @@ pub fn install(check_only: bool, out: &mut dyn Write) -> bool {
                 }
             }
         };
-        rows.push(vec![
-            Cell::from(tool),
-            Cell::from(version),
-            Cell::from(status),
-        ]);
+        rows.push(vec![Cell::from(tool), Cell::from(version), Cell::from(status)]);
     }
     d.table("tools", &["tool", "version", "status"], &rows)
         .kv("bin", tilde(&bin_dir))
@@ -573,12 +496,7 @@ mod tests {
             assert_eq!(p.sha.len(), 64, "{}", p.tool);
             assert!(p.sha.bytes().all(|b| b.is_ascii_hexdigit()), "{}", p.tool);
             assert!(p.url.starts_with("https://github.com/"), "{}", p.url);
-            assert!(
-                TOOLS.contains(&(p.tool, p.version)),
-                "{} {} not in TOOLS",
-                p.tool,
-                p.version
-            );
+            assert!(TOOLS.contains(&(p.tool, p.version)), "{} {} not in TOOLS", p.tool, p.version);
         }
     }
 }

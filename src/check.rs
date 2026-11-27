@@ -15,8 +15,7 @@ use crate::lints;
 use crate::scan;
 use crate::toon::{Cell, Doc};
 use crate::util::{
-    Fail, Res, TempDir, best_effort, cmd, output, progress, run_logged, tail_note, tilde,
-    tool_path, truncate, which,
+    Fail, Res, TempDir, best_effort, cmd, output, progress, run_logged, tail_note, tilde, tool_path, truncate, which,
 };
 
 pub const USAGE: &str = "\
@@ -41,14 +40,8 @@ Filters change what is shown, never the verdict or the exit code.
 ";
 
 const BUILTIN_RULES: [(&str, &str); 2] = [
-    (
-        "axum-path-syntax.yml",
-        include_str!("../templates/builtin-rules/axum-path-syntax.yml"),
-    ),
-    (
-        "sqlx-sqlite-fetch-returning.yml",
-        include_str!("../templates/builtin-rules/sqlx-sqlite-fetch-returning.yml"),
-    ),
+    ("axum-path-syntax.yml", include_str!("../templates/builtin-rules/axum-path-syntax.yml")),
+    ("sqlx-sqlite-fetch-returning.yml", include_str!("../templates/builtin-rules/sqlx-sqlite-fetch-returning.yml")),
 ];
 
 pub fn builtin_rules() -> &'static [(&'static str, &'static str)] {
@@ -96,13 +89,7 @@ pub struct Finding {
 
 impl Finding {
     fn key(&self) -> (String, String, String, u64, String) {
-        (
-            self.step.clone(),
-            self.lint.clone(),
-            self.file.clone(),
-            self.line,
-            self.message.clone(),
-        )
+        (self.step.clone(), self.lint.clone(), self.file.clone(), self.line, self.message.clone())
     }
 
     fn to_json(&self) -> Json {
@@ -111,12 +98,7 @@ impl Finding {
     }
 
     fn from_json(v: &Json) -> Self {
-        let s = |k: &str| {
-            v.get(k)
-                .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
+        let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or_default().to_owned();
         Self {
             step: s("step"),
             lint: s("lint"),
@@ -142,17 +124,8 @@ impl Step {
     }
 
     fn from_json(v: &Json) -> Self {
-        let s = |k: &str| {
-            v.get(k)
-                .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        Self {
-            step: s("step"),
-            status: s("status"),
-            note: s("note"),
-        }
+        let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or_default().to_owned();
+        Self { step: s("step"), status: s("status"), note: s("note") }
     }
 
     /// Skipped for a missing tool or input; "no rules" is a measured zero.
@@ -203,23 +176,15 @@ enum Parsed {
     Version,
 }
 
-fn value_of<'a>(
-    it: &mut impl Iterator<Item = &'a String>,
-    flag: &str,
-    what: &str,
-) -> Res<&'a String> {
-    it.next()
-        .ok_or_else(|| Fail::usage(format!("{flag} needs {what}"), ""))
+fn value_of<'a>(it: &mut impl Iterator<Item = &'a String>, flag: &str, what: &str) -> Res<&'a String> {
+    it.next().ok_or_else(|| Fail::usage(format!("{flag} needs {what}"), ""))
 }
 
 fn parse_args(args: &[String]) -> Res<Parsed> {
     let mut a = Args {
         root: None,
         command: Command::All,
-        filter: Filter {
-            limit: 20,
-            ..Filter::default()
-        },
+        filter: Filter { limit: 20, ..Filter::default() },
         require_mode: None,
         base: None,
     };
@@ -243,16 +208,12 @@ fn parse_args(args: &[String]) -> Res<Parsed> {
             }
             "--limit" => {
                 let v = value_of(&mut it, "--limit", "a value")?;
-                a.filter.limit = v
-                    .parse()
-                    .map_err(|e| Fail::usage(format!("--limit must be a number ({e})"), ""))?;
+                a.filter.limit = v.parse().map_err(|e| Fail::usage(format!("--limit must be a number ({e})"), ""))?;
             }
             "--require-mode" => {
                 let v = value_of(&mut it, "--require-mode", "audit or enforce")?;
                 a.require_mode =
-                    Some(Mode::parse(v).ok_or_else(|| {
-                        Fail::usage("--require-mode must be audit or enforce", "")
-                    })?);
+                    Some(Mode::parse(v).ok_or_else(|| Fail::usage("--require-mode must be audit or enforce", ""))?);
             }
             "-h" | "--help" => return Ok(Parsed::Help),
             "-V" | "-v" | "--version" => return Ok(Parsed::Version),
@@ -306,35 +267,17 @@ struct Ctx {
 }
 
 pub fn metadata(path_env: &OsString, root: &Path) -> Res<Json> {
-    let text = output(cmd(path_env, root, "cargo").args([
-        "metadata",
-        "--no-deps",
-        "--format-version",
-        "1",
-    ]))
-    .ok_or_else(|| {
-        Fail::new(
-            "cargo metadata failed",
-            "run cargo metadata in the project root to see why",
-        )
-    })?;
-    serde_json::from_str(&text)
-        .map_err(|e| Fail::new(format!("cargo metadata printed invalid JSON ({e})"), ""))
+    let text = output(cmd(path_env, root, "cargo").args(["metadata", "--no-deps", "--format-version", "1"]))
+        .ok_or_else(|| Fail::new("cargo metadata failed", "run cargo metadata in the project root to see why"))?;
+    serde_json::from_str(&text).map_err(|e| Fail::new(format!("cargo metadata printed invalid JSON ({e})"), ""))
 }
 
 pub fn target_dir(meta: &Json) -> PathBuf {
-    PathBuf::from(
-        meta.get("target_directory")
-            .and_then(Json::as_str)
-            .unwrap_or("target"),
-    )
-    .join("rust-guardrails")
+    PathBuf::from(meta.get("target_directory").and_then(Json::as_str).unwrap_or("target")).join("rust-guardrails")
 }
 
 fn packages(meta: &Json) -> &[Json] {
-    meta.get("packages")
-        .and_then(Json::as_array)
-        .map_or(&[], Vec::as_slice)
+    meta.get("packages").and_then(Json::as_array).map_or(&[], Vec::as_slice)
 }
 
 fn str_of<'a>(v: &'a Json, k: &str) -> &'a str {
@@ -344,33 +287,22 @@ fn str_of<'a>(v: &'a Json, k: &str) -> &'a str {
 pub fn glob_set(globs: &[String]) -> Res<GlobSet> {
     let mut b = GlobSetBuilder::new();
     for g in globs {
-        let glob = GlobBuilder::new(g)
-            .literal_separator(true)
-            .build()
-            .map_err(|e| {
-                Fail::new(
-                    format!("invalid generated glob {g} ({e})"),
-                    "fix generated in .rust-guardrails/config.toml",
-                )
-            })?;
+        let glob = GlobBuilder::new(g).literal_separator(true).build().map_err(|e| {
+            Fail::new(format!("invalid generated glob {g} ({e})"), "fix generated in .rust-guardrails/config.toml")
+        })?;
         b.add(glob);
     }
-    b.build()
-        .map_err(|e| Fail::new(format!("invalid generated globs ({e})"), ""))
+    b.build().map_err(|e| Fail::new(format!("invalid generated globs ({e})"), ""))
 }
 
 fn run(a: &Args) -> Res<u8> {
     let path_env = tool_path();
     if which(&path_env, "cargo").is_none() {
-        return Err(Fail::new(
-            "cargo not found",
-            "install Rust from https://rustup.rs",
-        ));
+        return Err(Fail::new("cargo not found", "install Rust from https://rustup.rs"));
     }
     let given = match &a.root {
         Some(r) => r.clone(),
-        None => std::env::current_dir()
-            .map_err(|e| Fail::new(format!("no current directory ({e})"), ""))?,
+        None => std::env::current_dir().map_err(|e| Fail::new(format!("no current directory ({e})"), ""))?,
     };
     let root = fs::canonicalize(&given).unwrap_or(given);
     if !root.join("Cargo.toml").is_file() {
@@ -385,11 +317,7 @@ fn run(a: &Args) -> Res<u8> {
         && want != cfg.mode
     {
         return Err(Fail::new(
-            format!(
-                "mode is {} but --require-mode {} was given",
-                cfg.mode.as_str(),
-                want.as_str()
-            ),
+            format!("mode is {} but --require-mode {} was given", cfg.mode.as_str(), want.as_str()),
             "the mode in .rust-guardrails/config.toml was changed; restore it or update the CI call",
         ));
     }
@@ -400,56 +328,28 @@ fn run(a: &Args) -> Res<u8> {
     let generated = glob_set(&cfg.generated)?;
 
     if a.command == Command::Findings {
-        let read = |f: &str| {
-            fs::read_to_string(out_dir.join(f))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Json>(&t).ok())
-        };
+        let read =
+            |f: &str| fs::read_to_string(out_dir.join(f)).ok().and_then(|t| serde_json::from_str::<Json>(&t).ok());
         let Some(Json::Array(fs_json)) = read("findings.json") else {
-            return Err(Fail::new(
-                "no report yet",
-                "run .rust-guardrails/check.sh first",
-            ));
+            return Err(Fail::new("no report yet", "run .rust-guardrails/check.sh first"));
         };
         let findings: Vec<Finding> = fs_json.iter().map(Finding::from_json).collect();
         let steps: Vec<Step> = match read("steps.json") {
             Some(Json::Array(s)) => s.iter().map(Step::from_json).collect(),
             _ => Vec::new(),
         };
-        let source =
-            fs::read_to_string(out_dir.join("source")).unwrap_or_else(|_| "unknown".to_owned());
-        print!(
-            "{}",
-            report(
-                &findings,
-                &steps,
-                &source,
-                &a.filter,
-                &cfg,
-                &rel_out(&root, &out_dir)
-            )
-        );
+        let source = fs::read_to_string(out_dir.join("source")).unwrap_or_else(|_| "unknown".to_owned());
+        print!("{}", report(&findings, &steps, &source, &a.filter, &cfg, &rel_out(&root, &out_dir)));
         return Ok(u8::from(findings.iter().any(|f| f.blocking)));
     }
     if a.command == Command::Ratchet && cfg.mode != Mode::Audit {
-        return Err(Fail::new(
-            format!(
-                "ratchet only applies in audit mode (mode is {})",
-                cfg.mode.as_str()
-            ),
-            "",
-        ));
+        return Err(Fail::new(format!("ratchet only applies in audit mode (mode is {})", cfg.mode.as_str()), ""));
     }
 
-    let run_dir = TempDir::new_in(&out_dir, ".run.").map_err(|e| {
-        Fail::new(
-            format!("cannot create a run directory in {} ({e})", tilde(&out_dir)),
-            "",
-        )
-    })?;
+    let run_dir = TempDir::new_in(&out_dir, ".run.")
+        .map_err(|e| Fail::new(format!("cannot create a run directory in {} ({e})", tilde(&out_dir)), ""))?;
     let logs = run_dir.0.join("logs");
-    fs::create_dir_all(&logs)
-        .map_err(|e| Fail::new(format!("cannot create {} ({e})", tilde(&logs)), ""))?;
+    fs::create_dir_all(&logs).map_err(|e| Fail::new(format!("cannot create {} ({e})", tilde(&logs)), ""))?;
     let mut ctx = Ctx {
         root,
         gr,
@@ -467,36 +367,16 @@ fn run(a: &Args) -> Res<u8> {
     if a.command == Command::Mutants {
         ctx.step_mutants(a.base.as_deref().unwrap_or("HEAD"));
         ctx.finalize();
-        let all = Filter {
-            limit: 0,
-            ..Filter::default()
-        };
+        let all = Filter { limit: 0, ..Filter::default() };
         let rel = rel_out(&ctx.root, &ctx.out_dir);
         let full = report(&ctx.findings, &ctx.steps, "mutants", &all, &ctx.cfg, &rel);
         best_effort(fs::write(ctx.out_dir.join("mutants.toon"), full));
-        best_effort(fs::copy(
-            ctx.logs.join("mutants.log"),
-            ctx.out_dir.join("logs/mutants.log"),
-        ));
-        print!(
-            "{}",
-            report(
-                &ctx.findings,
-                &ctx.steps,
-                "mutants",
-                &a.filter,
-                &ctx.cfg,
-                &rel
-            )
-        );
+        best_effort(fs::copy(ctx.logs.join("mutants.log"), ctx.out_dir.join("logs/mutants.log")));
+        print!("{}", report(&ctx.findings, &ctx.steps, "mutants", &a.filter, &ctx.cfg, &rel));
         return Ok(u8::from(ctx.findings.iter().any(|f| f.blocking)));
     }
 
-    let run_cmd = if a.command == Command::Ratchet {
-        Command::All
-    } else {
-        a.command
-    };
+    let run_cmd = if a.command == Command::Ratchet { Command::All } else { a.command };
     ctx.step_fmt();
     ctx.step_clippy();
     ctx.step_drift();
@@ -516,22 +396,13 @@ fn run(a: &Args) -> Res<u8> {
     }
     print!(
         "{}",
-        report(
-            &ctx.findings,
-            &ctx.steps,
-            run_cmd.as_str(),
-            &a.filter,
-            &ctx.cfg,
-            &rel_out(&ctx.root, &ctx.out_dir)
-        )
+        report(&ctx.findings, &ctx.steps, run_cmd.as_str(), &a.filter, &ctx.cfg, &rel_out(&ctx.root, &ctx.out_dir))
     );
     Ok(u8::from(ctx.findings.iter().any(|f| f.blocking)))
 }
 
 fn rel_out(root: &Path, out_dir: &Path) -> String {
-    out_dir
-        .strip_prefix(root)
-        .map_or_else(|_| tilde(out_dir), |p| p.display().to_string())
+    out_dir.strip_prefix(root).map_or_else(|_| tilde(out_dir), |p| p.display().to_string())
 }
 
 impl Ctx {
@@ -548,11 +419,7 @@ impl Ctx {
     }
 
     fn step(&mut self, step: &str, status: &str, note: &str) {
-        self.steps.push(Step {
-            step: step.to_owned(),
-            status: status.to_owned(),
-            note: note.to_owned(),
-        });
+        self.steps.push(Step { step: step.to_owned(), status: status.to_owned(), note: note.to_owned() });
     }
 
     fn has_findings(&self, step: &str) -> bool {
@@ -597,12 +464,7 @@ impl Ctx {
     fn step_fmt(&mut self) {
         progress("fmt");
         let log = self.log("fmt.log");
-        let rc = run_logged(
-            self.cargo().args(["fmt", "--all", "--", "--check", "-l"]),
-            &log,
-            None,
-        )
-        .unwrap_or(-1);
+        let rc = run_logged(self.cargo().args(["fmt", "--all", "--", "--check", "-l"]), &log, None).unwrap_or(-1);
         if rc == 0 {
             self.step("fmt", "pass", "");
             return;
@@ -616,25 +478,14 @@ impl Ctx {
             }
             listed += 1;
             if !self.is_generated(&f) {
-                self.add(
-                    "fmt",
-                    "rustfmt",
-                    &f,
-                    0,
-                    "not formatted; run cargo fmt --all",
-                    Kind::Normal,
-                );
+                self.add("fmt", "rustfmt", &f, 0, "not formatted; run cargo fmt --all", Kind::Normal);
             }
         }
         if listed == 0 {
             let note = format!("cargo fmt failed: {}", tail_note(&log, 4));
             self.add("fmt", "rustfmt", "Cargo.toml", 0, &note, Kind::Hard);
         }
-        let note = if self.has_findings("fmt") {
-            ""
-        } else {
-            "only generated files unformatted"
-        };
+        let note = if self.has_findings("fmt") { "" } else { "only generated files unformatted" };
         self.pass_or_fail("fmt", false, note);
     }
 
@@ -642,12 +493,7 @@ impl Ctx {
         progress("clippy (cargo clippy --workspace --all-targets)");
         let (json_log, log) = (self.log("clippy.jsonl"), self.log("clippy.log"));
         let rc = run_logged(
-            self.cargo().args([
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--message-format=json",
-            ]),
+            self.cargo().args(["clippy", "--workspace", "--all-targets", "--message-format=json"]),
             &json_log,
             Some(&log),
         )
@@ -667,45 +513,21 @@ impl Ctx {
             if level != "warning" && level != "error" {
                 continue;
             }
-            let spans = m
-                .get("spans")
-                .and_then(Json::as_array)
-                .map_or(&[][..], Vec::as_slice);
-            let Some(span) = spans
-                .iter()
-                .find(|s| s.get("is_primary").and_then(Json::as_bool) == Some(true))
-            else {
+            let spans = m.get("spans").and_then(Json::as_array).map_or(&[][..], Vec::as_slice);
+            let Some(span) = spans.iter().find(|s| s.get("is_primary").and_then(Json::as_bool) == Some(true)) else {
                 continue;
             };
             compile_error |= level == "error";
-            let code = m
-                .get("code")
-                .and_then(|c| c.get("code"))
-                .and_then(Json::as_str)
-                .unwrap_or_default();
+            let code = m.get("code").and_then(|c| c.get("code")).and_then(Json::as_str).unwrap_or_default();
             let code = code.strip_prefix("clippy::").unwrap_or(code);
-            let lint = if code.is_empty() {
-                "compile_error"
-            } else {
-                code
-            };
+            let lint = if code.is_empty() { "compile_error" } else { code };
             let file = self.rel(str_of(span, "file_name"));
             let line_no = span.get("line_start").and_then(Json::as_u64).unwrap_or(0);
-            let message = str_of(m, "message")
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            if self.is_generated(&file)
-                || !seen.insert((lint.to_owned(), file.clone(), line_no, message.clone()))
-            {
+            let message = str_of(m, "message").lines().next().unwrap_or_default().to_owned();
+            if self.is_generated(&file) || !seen.insert((lint.to_owned(), file.clone(), line_no, message.clone())) {
                 continue;
             }
-            let kind = if level == "error" {
-                Kind::Hard
-            } else {
-                Kind::Normal
-            };
+            let kind = if level == "error" { Kind::Hard } else { Kind::Normal };
             self.add("clippy", lint, &file, line_no, &message, kind);
         }
         if rc != 0 && !compile_error {
@@ -733,11 +555,7 @@ impl Ctx {
                     Some((f, r)) if !f.trim().is_empty() && !r.trim().is_empty() => {
                         excepted_files.insert(f.trim().to_owned());
                     }
-                    _ => self.drift(
-                        CFG,
-                        &format!("exception {ex} must be source:<file>: reason"),
-                        0,
-                    ),
+                    _ => self.drift(CFG, &format!("exception {ex} must be source:<file>: reason"), 0),
                 }
             } else if let Some((lint, reason)) = ex.split_once(':') {
                 if reason.trim().is_empty() {
@@ -753,10 +571,8 @@ impl Ctx {
         // Which manifest holds the lints for each member (its own or the workspace's).
         let root_manifest = self.root.join("Cargo.toml");
         let mut holders: Vec<(PathBuf, &str)> = Vec::new();
-        let manifests: Vec<String> = packages(&self.meta)
-            .iter()
-            .map(|p| str_of(p, "manifest_path").to_owned())
-            .collect();
+        let manifests: Vec<String> =
+            packages(&self.meta).iter().map(|p| str_of(p, "manifest_path").to_owned()).collect();
         for m in &manifests {
             let doc = read_doc(Path::new(m));
             let holder = if doc.as_ref().is_some_and(lints::inherits_workspace) {
@@ -784,19 +600,33 @@ impl Ctx {
                     Some("warn" | "deny" | "forbid") => {}
                     None => self.drift(&file, &format!("{lint} missing from [{prefix}]"), 0),
                     Some(level) => {
-                        self.drift(&file, &format!("{lint} set to {level} in [{prefix}]; keep warn, or add an exception with a reason"), 0);
+                        self.drift(
+                            &file,
+                            &format!(
+                                "{lint} set to {level} in [{prefix}]; keep warn, or add an exception with a reason"
+                            ),
+                            0,
+                        );
                     }
                 }
             }
             for group in lints::LINT_GROUPS {
                 if declared.get(group).is_some_and(|(l, _)| l == "allow") {
-                    self.drift(&file, &format!("lint group {group} set to allow in [{prefix}] silences the shipped lints"), 0);
+                    self.drift(
+                        &file,
+                        &format!("lint group {group} set to allow in [{prefix}] silences the shipped lints"),
+                        0,
+                    );
                 }
             }
             // A positive-priority allow on any lint overrides the warn levels above it.
             for (name, (level, prio)) in &declared {
                 if level == "allow" && *prio > 0 {
-                    self.drift(&file, &format!("{name} = allow with priority > 0 in [{prefix}] overrides the shipped lints"), 0);
+                    self.drift(
+                        &file,
+                        &format!("{name} = allow with priority > 0 in [{prefix}] overrides the shipped lints"),
+                        0,
+                    );
                 }
             }
         }
@@ -811,9 +641,7 @@ impl Ctx {
                     "guardrails_msrv",
                     &file,
                     0,
-                    &format!(
-                        "rust-version {rv} < 1.81: #[expect] and allow_attributes do not work"
-                    ),
+                    &format!("rust-version {rv} < 1.81: #[expect] and allow_attributes do not work"),
                     Kind::Advisory,
                 );
             }
@@ -823,14 +651,14 @@ impl Ctx {
         for src in self.rust_files() {
             let path = self.root.join(&src);
             if self.is_generated(&src) {
-                let head: String = fs::read_to_string(&path)
-                    .unwrap_or_default()
-                    .lines()
-                    .take(10)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let head: String =
+                    fs::read_to_string(&path).unwrap_or_default().lines().take(10).collect::<Vec<_>>().join("\n");
                 if !head.to_lowercase().contains("generated") {
-                    self.drift(CFG, &format!("generated glob matches {src}, which has no @generated header; narrow the glob"), 0);
+                    self.drift(
+                        CFG,
+                        &format!("generated glob matches {src}, which has no @generated header; narrow the glob"),
+                        0,
+                    );
                 }
                 continue;
             }
@@ -862,24 +690,11 @@ impl Ctx {
 
         // rustflags that allow or cap lints, in env and every cargo config cargo reads here.
         for (k, v) in std::env::vars_os() {
-            let (k, v) = (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            );
-            let flags_var = matches!(
-                k.as_str(),
-                "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS"
-            ) || (k.starts_with("CARGO_TARGET_") && k.ends_with("_RUSTFLAGS"));
-            if flags_var
-                && ["-A", "--allow", "--cap-lints"]
-                    .iter()
-                    .any(|f| v.contains(f))
-            {
-                self.drift(
-                    &format!("env {k}"),
-                    &format!("{k} allows or caps lints: {v}"),
-                    0,
-                );
+            let (k, v) = (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned());
+            let flags_var = matches!(k.as_str(), "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS")
+                || (k.starts_with("CARGO_TARGET_") && k.ends_with("_RUSTFLAGS"));
+            if flags_var && ["-A", "--allow", "--cap-lints"].iter().any(|f| v.contains(f)) {
+                self.drift(&format!("env {k}"), &format!("{k} allows or caps lints: {v}"), 0);
             }
         }
         for cfgf in cargo_configs(&self.root) {
@@ -889,11 +704,7 @@ impl Ctx {
             let file = self.rel(&cfgf.display().to_string());
             for (i, line) in text.lines().enumerate() {
                 if allows_lints(line) {
-                    self.drift(
-                        &file,
-                        "rustflags allow or cap lints",
-                        u64::try_from(i + 1).unwrap_or(0),
-                    );
+                    self.drift(&file, "rustflags allow or cap lints", u64::try_from(i + 1).unwrap_or(0));
                 }
             }
             // An alias can replace a third-party subcommand such as clippy.
@@ -901,16 +712,8 @@ impl Ctx {
                 && let Some(aliases) = doc.get("alias").and_then(toml_edit::Item::as_table_like)
             {
                 for (name, _) in aliases.iter() {
-                    if [
-                        "clippy", "fmt", "test", "nextest", "deny", "machete", "mutants",
-                    ]
-                    .contains(&name)
-                    {
-                        self.drift(
-                            &file,
-                            &format!("alias {name} replaces a command the gate runs"),
-                            0,
-                        );
+                    if ["clippy", "fmt", "test", "nextest", "deny", "machete", "mutants"].contains(&name) {
+                        self.drift(&file, &format!("alias {name} replaces a command the gate runs"), 0);
                     }
                 }
             }
@@ -931,11 +734,7 @@ impl Ctx {
             "*.rs",
         ]));
         if let Some(list) = git.filter(|_| self.in_git()) {
-            return list
-                .split('\0')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
+            return list.split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect();
         }
         let mut out = Vec::new();
         walk_rs(&self.root, &self.root, &mut out);
@@ -944,9 +743,7 @@ impl Ctx {
     }
 
     fn in_git(&self) -> bool {
-        crate::util::succeeds(
-            cmd(&self.path_env, &self.root, "git").args(["rev-parse", "--git-dir"]),
-        )
+        crate::util::succeeds(cmd(&self.path_env, &self.root, "git").args(["rev-parse", "--git-dir"]))
     }
 
     fn step_test(&mut self) {
@@ -954,7 +751,14 @@ impl Ctx {
         let mut failed = false;
         if self.cfg.nextest {
             if !self.has_tool("cargo-nextest") {
-                self.add("test", "guardrails_setup", ".rust-guardrails/config.toml", 0, "test_runner is nextest but cargo-nextest is not installed; run .rust-guardrails/install-tools.sh", Kind::Hard);
+                self.add(
+                    "test",
+                    "guardrails_setup",
+                    ".rust-guardrails/config.toml",
+                    0,
+                    "test_runner is nextest but cargo-nextest is not installed; run .rust-guardrails/install-tools.sh",
+                    Kind::Hard,
+                );
                 self.step("test", "fail", "");
                 return;
             }
@@ -974,35 +778,22 @@ impl Ctx {
             failed |= run_logged(self.cargo().args(args), &log, None).unwrap_or(-1) != 0;
             let has_lib = packages(&self.meta).iter().any(|p| {
                 p.get("targets").and_then(Json::as_array).is_some_and(|ts| {
-                    ts.iter().any(|t| {
-                        t.get("kind")
-                            .and_then(Json::as_array)
-                            .is_some_and(|k| k.iter().any(|x| x == "lib"))
-                    })
+                    ts.iter()
+                        .any(|t| t.get("kind").and_then(Json::as_array).is_some_and(|k| k.iter().any(|x| x == "lib")))
                 })
             });
             if has_lib {
                 progress("doctests (cargo test --doc)");
                 let doc_log = self.log("doctest.log");
-                failed |= run_logged(
-                    self.cargo().args(["test", "--workspace", "--doc"]),
-                    &doc_log,
-                    None,
-                )
-                .unwrap_or(-1)
-                    != 0;
+                failed |=
+                    run_logged(self.cargo().args(["test", "--workspace", "--doc"]), &doc_log, None).unwrap_or(-1) != 0;
                 let doc = fs::read_to_string(&doc_log).unwrap_or_default();
                 best_effort(append(&log, &doc));
             }
         } else {
             progress("tests (cargo test)");
-            failed |= run_logged(
-                self.cargo().args(["test", "--workspace", "--no-fail-fast"]),
-                &log,
-                None,
-            )
-            .unwrap_or(-1)
-                != 0;
+            failed |=
+                run_logged(self.cargo().args(["test", "--workspace", "--no-fail-fast"]), &log, None).unwrap_or(-1) != 0;
         }
         let text = fs::read_to_string(&log).unwrap_or_default();
         let mut names = BTreeSet::new();
@@ -1013,10 +804,7 @@ impl Ctx {
             {
                 names.insert(name.trim().to_owned());
             }
-            if let Some(name) = line
-                .strip_prefix("test ")
-                .and_then(|l| l.strip_suffix(" ... FAILED"))
-            {
+            if let Some(name) = line.strip_prefix("test ").and_then(|l| l.strip_suffix(" ... FAILED")) {
                 names.insert(name.to_owned());
             }
         }
@@ -1032,11 +820,7 @@ impl Ctx {
 
     fn step_deny(&mut self) {
         if !self.has_tool("cargo-deny") {
-            self.step(
-                "deny",
-                "skipped",
-                "cargo-deny not installed; run .rust-guardrails/install-tools.sh",
-            );
+            self.step("deny", "skipped", "cargo-deny not installed; run .rust-guardrails/install-tools.sh");
             return;
         }
         if !self.root.join("deny.toml").is_file() {
@@ -1045,17 +829,10 @@ impl Ctx {
         }
         progress("cargo deny");
         let log = self.log("deny.log");
-        let rc = run_logged(
-            self.cargo()
-                .args(["deny", "--format", "json", "--log-level", "error", "check"]),
-            &log,
-            None,
-        )
-        .unwrap_or(-1);
-        let members: BTreeSet<&str> = packages(&self.meta)
-            .iter()
-            .map(|p| str_of(p, "name"))
-            .collect();
+        let rc =
+            run_logged(self.cargo().args(["deny", "--format", "json", "--log-level", "error", "check"]), &log, None)
+                .unwrap_or(-1);
+        let members: BTreeSet<&str> = packages(&self.meta).iter().map(|p| str_of(p, "name")).collect();
         let text = fs::read_to_string(&log).unwrap_or_default();
         let mut diagnostics = false;
         let mut found = Vec::new();
@@ -1071,34 +848,24 @@ impl Ctx {
             if str_of(f, "severity") != "error" {
                 continue;
             }
-            let krate = f
-                .get("graphs")
-                .and_then(|g| g.get(0))
-                .and_then(|g| g.get("Krate"));
+            let krate = f.get("graphs").and_then(|g| g.get(0)).and_then(|g| g.get("Krate"));
             let code = f.get("code").and_then(Json::as_str).unwrap_or("error");
             // Workspace crates are the project itself: an unpublished app needs no license.
             if code == "unlicensed" && krate.is_some_and(|k| members.contains(str_of(k, "name"))) {
                 continue;
             }
-            let mut msg = krate.map_or_else(String::new, |k| {
-                format!("{} {}: ", str_of(k, "name"), str_of(k, "version"))
-            });
+            let mut msg =
+                krate.map_or_else(String::new, |k| format!("{} {}: ", str_of(k, "name"), str_of(k, "version")));
             msg.push_str(str_of(f, "message"));
             let labels: BTreeSet<&str> = f
                 .get("labels")
                 .and_then(Json::as_array)
                 .map(|ls| {
-                    ls.iter()
-                        .filter_map(|l| l.get("span").and_then(Json::as_str))
-                        .filter(|s| !s.is_empty())
-                        .collect()
+                    ls.iter().filter_map(|l| l.get("span").and_then(Json::as_str)).filter(|s| !s.is_empty()).collect()
                 })
                 .unwrap_or_default();
             if !labels.is_empty() {
-                msg.push_str(&format!(
-                    " ({})",
-                    labels.into_iter().collect::<Vec<_>>().join(", ")
-                ));
+                msg.push_str(&format!(" ({})", labels.into_iter().collect::<Vec<_>>().join(", ")));
             }
             found.push((format!("deny::{code}"), msg));
         }
@@ -1114,22 +881,13 @@ impl Ctx {
 
     fn step_machete(&mut self) {
         if !self.has_tool("cargo-machete") {
-            self.step(
-                "machete",
-                "skipped",
-                "cargo-machete not installed; run .rust-guardrails/install-tools.sh",
-            );
+            self.step("machete", "skipped", "cargo-machete not installed; run .rust-guardrails/install-tools.sh");
             return;
         }
         progress("cargo machete");
         let log = self.log("machete.log");
         // --with-metadata resolves renamed lib names (package foo-rs, lib foo); without it they look unused.
-        let rc = run_logged(
-            self.cargo().args(["machete", "--with-metadata"]),
-            &log,
-            None,
-        )
-        .unwrap_or(-1);
+        let rc = run_logged(self.cargo().args(["machete", "--with-metadata"]), &log, None).unwrap_or(-1);
         let text = fs::read_to_string(&log).unwrap_or_default();
         let mut manifest = String::new();
         let mut found = Vec::new();
@@ -1170,11 +928,7 @@ impl Ctx {
         let mut ids = Vec::new();
         let mut copy = |name: String, text: &str| {
             if fs::write(rules.join(name), text).is_ok() {
-                ids.extend(
-                    text.lines()
-                        .find_map(|l| l.strip_prefix("id:"))
-                        .map(|s| s.trim().to_owned()),
-                );
+                ids.extend(text.lines().find_map(|l| l.strip_prefix("id:")).map(|s| s.trim().to_owned()));
             }
         };
         if let Ok(dir) = fs::read_dir(self.gr.join("rules")) {
@@ -1182,17 +936,14 @@ impl Ctx {
             entries.sort();
             for p in entries {
                 let yaml = p.extension().is_some_and(|e| e == "yml" || e == "yaml");
-                if let (true, Some(name), Ok(text)) = (yaml, p.file_name(), fs::read_to_string(&p))
-                {
+                if let (true, Some(name), Ok(text)) = (yaml, p.file_name(), fs::read_to_string(&p)) {
                     copy(name.to_string_lossy().into_owned(), &text);
                 }
             }
         }
         // The project's copy wins, so a test or a newer rule can replace a shipped one.
-        let mut builtin: BTreeMap<String, String> = BUILTIN_RULES
-            .iter()
-            .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
-            .collect();
+        let mut builtin: BTreeMap<String, String> =
+            BUILTIN_RULES.iter().map(|(n, t)| ((*n).to_owned(), (*t).to_owned())).collect();
         if let Ok(dir) = fs::read_dir(self.gr.join("builtin-rules")) {
             for e in dir.filter_map(Result::ok) {
                 let p = e.path();
@@ -1210,15 +961,15 @@ impl Ctx {
         }
         let n = ids.len();
         if n == 0 {
-            self.step("ast-grep", "skipped", "no rules apply (none in .rust-guardrails/rules/, no builtin rule matches Cargo.lock)");
-            return ids;
-        }
-        if !self.has_tool("ast-grep") {
             self.step(
                 "ast-grep",
                 "skipped",
-                "ast-grep not installed; run .rust-guardrails/install-tools.sh",
+                "no rules apply (none in .rust-guardrails/rules/, no builtin rule matches Cargo.lock)",
             );
+            return ids;
+        }
+        if !self.has_tool("ast-grep") {
+            self.step("ast-grep", "skipped", "ast-grep not installed; run .rust-guardrails/install-tools.sh");
             return Vec::new();
         }
         let sgconfig = self.run.join("sg/sgconfig.yml");
@@ -1226,11 +977,7 @@ impl Ctx {
         progress(&format!("ast-grep rules ({n})"));
         let (json_log, log) = (self.log("ast-grep.jsonl"), self.log("ast-grep.log"));
         let rc = run_logged(
-            cmd(&self.path_env, &self.root, "ast-grep")
-                .arg("scan")
-                .arg("-c")
-                .arg(&sgconfig)
-                .arg("--json=stream"),
+            cmd(&self.path_env, &self.root, "ast-grep").arg("scan").arg("-c").arg(&sgconfig).arg("--json=stream"),
             &json_log,
             Some(&log),
         )
@@ -1245,17 +992,8 @@ impl Ctx {
             if self.is_generated(&file) {
                 continue;
             }
-            let ln = v
-                .pointer("/range/start/line")
-                .and_then(Json::as_u64)
-                .unwrap_or(0)
-                + 1;
-            found.push((
-                str_of(&v, "ruleId").to_owned(),
-                file,
-                ln,
-                str_of(&v, "message").to_owned(),
-            ));
+            let ln = v.pointer("/range/start/line").and_then(Json::as_u64).unwrap_or(0) + 1;
+            found.push((str_of(&v, "ruleId").to_owned(), file, ln, str_of(&v, "message").to_owned()));
         }
         for (rule, file, ln, msg) in found {
             self.add("ast-grep", &rule, &file, ln, &msg, Kind::Normal);
@@ -1263,14 +1001,7 @@ impl Ctx {
         let note = format!("{n} rules");
         if !self.has_findings("ast-grep") && rc != 0 && text.trim().is_empty() {
             let msg = format!("ast-grep failed (bad rule file?): {}", tail_note(&log, 4));
-            self.add(
-                "ast-grep",
-                "guardrails_setup",
-                ".rust-guardrails/rules",
-                0,
-                &msg,
-                Kind::Hard,
-            );
+            self.add("ast-grep", "guardrails_setup", ".rust-guardrails/rules", 0, &msg, Kind::Hard);
             self.step("ast-grep", "fail", "");
         } else {
             self.pass_or_fail("ast-grep", false, &note);
@@ -1282,52 +1013,28 @@ impl Ctx {
     /// no test notices. Advisory: it guides test writing and never blocks.
     fn step_mutants(&mut self, base: &str) {
         if !self.has_tool("cargo-mutants") {
-            self.step(
-                "mutants",
-                "skipped",
-                "cargo-mutants not installed; run .rust-guardrails/install-tools.sh",
-            );
+            self.step("mutants", "skipped", "cargo-mutants not installed; run .rust-guardrails/install-tools.sh");
             return;
         }
         if !self.in_git() {
-            self.step(
-                "mutants",
-                "skipped",
-                "needs a git repository to find changed lines",
-            );
+            self.step("mutants", "skipped", "needs a git repository to find changed lines");
             return;
         }
         let git = |args: &[&str]| output(cmd(&self.path_env, &self.root, "git").args(args));
         if git(&["rev-parse", "--verify", "-q", &format!("{base}^{{commit}}")]).is_none() {
-            self.add(
-                "mutants",
-                "guardrails_setup",
-                "",
-                0,
-                &format!("unknown git ref {base}"),
-                Kind::Hard,
-            );
+            self.add("mutants", "guardrails_setup", "", 0, &format!("unknown git ref {base}"), Kind::Hard);
             self.step("mutants", "fail", "");
             return;
         }
         // Tracked changes plus untracked files, paths relative to the Cargo root.
         let mut diff = git(&["diff", "--relative", base, "--", "*.rs"]).unwrap_or_default();
-        let untracked = git(&[
-            "-c",
-            "core.quotePath=false",
-            "ls-files",
-            "-z",
-            "--others",
-            "--exclude-standard",
-            "--",
-            "*.rs",
-        ])
-        .unwrap_or_default();
+        let untracked =
+            git(&["-c", "core.quotePath=false", "ls-files", "-z", "--others", "--exclude-standard", "--", "*.rs"])
+                .unwrap_or_default();
         for f in untracked.split('\0').filter(|s| !s.is_empty()) {
             // `git diff --no-index` exits 1 when files differ, so read stdout directly.
-            if let Ok(o) = cmd(&self.path_env, &self.root, "git")
-                .args(["diff", "--no-index", "--", "/dev/null", f])
-                .output()
+            if let Ok(o) =
+                cmd(&self.path_env, &self.root, "git").args(["diff", "--no-index", "--", "/dev/null", f]).output()
             {
                 diff.push_str(&String::from_utf8_lossy(&o.stdout));
             }
@@ -1338,17 +1045,10 @@ impl Ctx {
         }
         let diff_file = self.run.join("mutants.diff");
         best_effort(fs::write(&diff_file, &diff));
-        progress(&format!(
-            "cargo mutants on Rust changes vs {base} (one build and test run per mutant)"
-        ));
+        progress(&format!("cargo mutants on Rust changes vs {base} (one build and test run per mutant)"));
         let log = self.log("mutants.log");
         let mut c = self.cargo();
-        c.arg("mutants")
-            .arg("--in-diff")
-            .arg(&diff_file)
-            .arg("--no-shuffle")
-            .arg("-o")
-            .arg(self.run.join("mut"));
+        c.arg("mutants").arg("--in-diff").arg(&diff_file).arg("--no-shuffle").arg("-o").arg(self.run.join("mut"));
         if self.cfg.nextest {
             c.arg("--test-tool=nextest");
         }
@@ -1373,14 +1073,12 @@ impl Ctx {
                 return;
             }
         }
-        let missed =
-            fs::read_to_string(self.run.join("mut/mutants.out/missed.txt")).unwrap_or_default();
+        let missed = fs::read_to_string(self.run.join("mut/mutants.out/missed.txt")).unwrap_or_default();
         let mut n = 0;
         for line in missed.lines().filter(|l| !l.is_empty()) {
             // file:line:col: description
             let mut parts = line.splitn(4, ':');
-            let (Some(f), Some(ln), Some(_col), Some(desc)) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
+            let (Some(f), Some(ln), Some(_col), Some(desc)) = (parts.next(), parts.next(), parts.next(), parts.next())
             else {
                 continue;
             };
@@ -1389,29 +1087,15 @@ impl Ctx {
             }
             n += 1;
             let msg = format!("tests still pass after: {}", desc.trim());
-            self.add(
-                "mutants",
-                "mutant_missed",
-                f,
-                ln.parse().unwrap_or(0),
-                &msg,
-                Kind::Advisory,
-            );
+            self.add("mutants", "mutant_missed", f, ln.parse().unwrap_or(0), &msg, Kind::Advisory);
         }
         let log_text = fs::read_to_string(&log).unwrap_or_default();
         let total = log_text
             .lines()
-            .filter_map(|l| {
-                l.split_once(" mutants tested")
-                    .map(|(n, _)| n.trim().to_owned())
-            })
+            .filter_map(|l| l.split_once(" mutants tested").map(|(n, _)| n.trim().to_owned()))
             .next_back()
             .unwrap_or_default();
-        self.step(
-            "mutants",
-            if n == 0 { "pass" } else { "fail" },
-            &format!("{n} missed of {total} mutants"),
-        );
+        self.step("mutants", if n == 0 { "pass" } else { "fail" }, &format!("{n} missed of {total} mutants"));
     }
 
     /// Dedupe and decide blocking: hard always, advisory never; otherwise enforce
@@ -1438,18 +1122,8 @@ impl Ctx {
     fn publish(&self, source: &str) -> Res<()> {
         let findings = Json::Array(self.findings.iter().map(Finding::to_json).collect());
         let steps = Json::Array(self.steps.iter().map(Step::to_json).collect());
-        let all = Filter {
-            limit: 0,
-            ..Filter::default()
-        };
-        let full = report(
-            &self.findings,
-            &self.steps,
-            source,
-            &all,
-            &self.cfg,
-            &rel_out(&self.root, &self.out_dir),
-        );
+        let all = Filter { limit: 0, ..Filter::default() };
+        let full = report(&self.findings, &self.steps, source, &all, &self.cfg, &rel_out(&self.root, &self.out_dir));
         let files = [
             ("findings.json", findings.to_string()),
             ("steps.json", steps.to_string()),
@@ -1460,12 +1134,7 @@ impl Ctx {
             let tmp = self.run.join(name);
             fs::write(&tmp, text)
                 .and_then(|()| fs::rename(&tmp, self.out_dir.join(name)))
-                .map_err(|e| {
-                    Fail::new(
-                        format!("cannot write {name} in {} ({e})", tilde(&self.out_dir)),
-                        "",
-                    )
-                })?;
+                .map_err(|e| Fail::new(format!("cannot write {name} in {} ({e})", tilde(&self.out_dir)), ""))?;
         }
         let (logs, old) = (self.out_dir.join("logs"), self.out_dir.join("logs.old"));
         best_effort(fs::remove_dir_all(&old));
@@ -1479,9 +1148,7 @@ impl Ctx {
         let compile = self.findings.iter().any(|f| {
             f.lint == "compile_error"
                 || f.lint == "cargo"
-                || (f.lint.len() == 5
-                    && f.lint.starts_with('E')
-                    && f.lint[1..].bytes().all(|b| b.is_ascii_digit()))
+                || (f.lint.len() == 5 && f.lint.starts_with('E') && f.lint[1..].bytes().all(|b| b.is_ascii_digit()))
         });
         if compile {
             return Err(Fail::new(
@@ -1490,12 +1157,7 @@ impl Ctx {
             ));
         }
         // A skipped step measured nothing: never enforce it, never switch to enforce.
-        let skipped: Vec<String> = self
-            .steps
-            .iter()
-            .filter(|s| s.unmeasured())
-            .map(|s| s.step.clone())
-            .collect();
+        let skipped: Vec<String> = self.steps.iter().filter(|s| s.unmeasured()).map(|s| s.step.clone()).collect();
         let is_skipped = |s: &str| skipped.iter().any(|x| x == s);
         let mut candidates = lints::required();
         candidates.push("rustfmt".to_owned());
@@ -1510,18 +1172,12 @@ impl Ctx {
         }
         let hit: BTreeSet<&str> = self.findings.iter().map(|f| f.lint.as_str()).collect();
         let deny_hit = hit.iter().any(|l| l.starts_with("deny::"));
-        let mut enforced: BTreeSet<String> = candidates
-            .into_iter()
-            .filter(|l| !hit.contains(l.as_str()) && !(l == "deny" && deny_hit))
-            .collect();
+        let mut enforced: BTreeSet<String> =
+            candidates.into_iter().filter(|l| !hit.contains(l.as_str()) && !(l == "deny" && deny_hit)).collect();
         enforced.extend(self.cfg.enforced.iter().cloned());
         let n = enforced.len();
         self.cfg.set_enforced(enforced.into_iter().collect())?;
-        let left = self
-            .findings
-            .iter()
-            .filter(|f| f.kind != Kind::Advisory)
-            .count();
+        let left = self.findings.iter().filter(|f| f.kind != Kind::Advisory).count();
         let skip_note = skipped.join(" ");
         let to_enforce = left == 0 && skipped.is_empty();
         if to_enforce {
@@ -1535,12 +1191,12 @@ impl Ctx {
         let mut hints = Vec::new();
         if !skipped.is_empty() {
             d.kv("not_measured", skip_note.as_str());
-            hints.push(format!("Steps {skip_note} were skipped: run .rust-guardrails/install-tools.sh, then rerun ratchet"));
+            hints.push(format!(
+                "Steps {skip_note} were skipped: run .rust-guardrails/install-tools.sh, then rerun ratchet"
+            ));
         }
         if left > 0 {
-            hints.push(
-                "Fix the next lint, then rerun `.rust-guardrails/check.sh ratchet`".to_owned(),
-            );
+            hints.push("Fix the next lint, then rerun `.rust-guardrails/check.sh ratchet`".to_owned());
         } else if skipped.is_empty() {
             hints.push("Every check is at zero: the project now runs in enforce mode; in CI run `check.sh all --require-mode enforce`".to_owned());
         }
@@ -1552,11 +1208,7 @@ impl Ctx {
 
 fn append(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
-    fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)?
-        .write_all(text.as_bytes())
+    fs::OpenOptions::new().append(true).create(true).open(path)?.write_all(text.as_bytes())
 }
 
 fn read_doc(path: &Path) -> Option<DocumentMut> {
@@ -1585,25 +1237,20 @@ fn walk_rs(root: &Path, dir: &Path, out: &mut Vec<String>) {
 /// `.cargo/config[.toml]` in the root and every parent, plus `$CARGO_HOME`.
 fn cargo_configs(root: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = root.ancestors().map(|d| d.join(".cargo")).collect();
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::util::home().map(|h| h.join(".cargo")));
+    let cargo_home =
+        std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| crate::util::home().map(|h| h.join(".cargo")));
     if let Some(h) = cargo_home
         && !dirs.contains(&h)
     {
         dirs.push(h);
     }
-    dirs.iter()
-        .flat_map(|d| [d.join("config.toml"), d.join("config")])
-        .filter(|p| p.is_file())
-        .collect()
+    dirs.iter().flat_map(|d| [d.join("config.toml"), d.join("config")]).filter(|p| p.is_file()).collect()
 }
 
 /// A config line passing `-A`, `--allow` or `--cap-lints` as a flag.
 fn allows_lints(line: &str) -> bool {
     ["-A", "--allow", "--cap-lints"].iter().any(|flag| {
-        line.match_indices(flag)
-            .any(|(i, _)| i == 0 || matches!(line.as_bytes()[i - 1], b'"' | b'\'' | b' '))
+        line.match_indices(flag).any(|(i, _)| i == 0 || matches!(line.as_bytes()[i - 1], b'"' | b'\'' | b' '))
     })
 }
 
@@ -1629,19 +1276,13 @@ fn requirement_holds(rule: &str, lock: Option<&DocumentMut>) -> bool {
         (Some(">="), Some(v)) => Some(v),
         _ => None,
     };
-    let Some(pkgs) = lock
-        .and_then(|l| l.get("package"))
-        .and_then(toml_edit::Item::as_array_of_tables)
-    else {
+    let Some(pkgs) = lock.and_then(|l| l.get("package")).and_then(toml_edit::Item::as_array_of_tables) else {
         return false;
     };
     pkgs.iter().any(|p| {
         p.get("name").and_then(toml_edit::Item::as_str) == Some(name)
             && min.is_none_or(|m| {
-                let have = p
-                    .get("version")
-                    .and_then(toml_edit::Item::as_str)
-                    .unwrap_or_default();
+                let have = p.get("version").and_then(toml_edit::Item::as_str).unwrap_or_default();
                 let mut want = m.split('.').map(|x| x.parse::<u64>().unwrap_or(0));
                 let (wa, wb) = (want.next().unwrap_or(0), want.next().unwrap_or(0));
                 !version_below(have, wa, wb)
@@ -1649,14 +1290,7 @@ fn requirement_holds(rule: &str, lock: Option<&DocumentMut>) -> bool {
     })
 }
 
-fn report(
-    all: &[Finding],
-    steps: &[Step],
-    source: &str,
-    filter: &Filter,
-    cfg: &Config,
-    out: &str,
-) -> String {
+fn report(all: &[Finding], steps: &[Step], source: &str, filter: &Filter, cfg: &Config, out: &str) -> String {
     let blocking = all.iter().filter(|f| f.blocking).count();
     let sel: Vec<&Finding> = all
         .iter()
@@ -1666,14 +1300,8 @@ fn report(
         })
         .collect();
     let mut sorted = sel.clone();
-    sorted.sort_by(|a, b| {
-        (!a.blocking, &a.lint, &a.file, a.line).cmp(&(!b.blocking, &b.lint, &b.file, b.line))
-    });
-    let shown: Vec<&Finding> = if filter.limit == 0 {
-        sorted
-    } else {
-        sorted.into_iter().take(filter.limit).collect()
-    };
+    sorted.sort_by(|a, b| (!a.blocking, &a.lint, &a.file, a.line).cmp(&(!b.blocking, &b.lint, &b.file, b.line)));
+    let shown: Vec<&Finding> = if filter.limit == 0 { sorted } else { sorted.into_iter().take(filter.limit).collect() };
     let mut filters = Vec::new();
     if !filter.lint.is_empty() {
         filters.push(format!("lint={}", filter.lint));
@@ -1689,16 +1317,8 @@ fn report(
         .kv("exceptions", cfg.exceptions.len())
         .list("generated", &cfg.generated);
     if !steps.is_empty() {
-        let rows: Vec<Vec<Cell>> = steps
-            .iter()
-            .map(|s| {
-                vec![
-                    Cell::from(&s.step),
-                    Cell::from(&s.status),
-                    Cell::from(&s.note),
-                ]
-            })
-            .collect();
+        let rows: Vec<Vec<Cell>> =
+            steps.iter().map(|s| vec![Cell::from(&s.step), Cell::from(&s.status), Cell::from(&s.note)]).collect();
         d.table("steps", &["step", "status", "note"], &rows);
     }
     d.kv("total", all.len()).kv("blocking", blocking);
@@ -1709,17 +1329,8 @@ fn report(
     let rows: Vec<Vec<Cell>> = shown
         .iter()
         .map(|f| {
-            let line = if f.line == 0 {
-                Cell::from("")
-            } else {
-                Cell::from(f.line)
-            };
-            vec![
-                Cell::from(&f.lint),
-                Cell::from(&f.file),
-                line,
-                Cell::from(&f.message),
-            ]
+            let line = if f.line == 0 { Cell::from("") } else { Cell::from(f.line) };
+            vec![Cell::from(&f.lint), Cell::from(&f.file), line, Cell::from(&f.message)]
         })
         .collect();
     d.table("findings", &["lint", "file", "line", "message"], &rows);
@@ -1732,37 +1343,31 @@ fn report(
         }
         let mut counts: Vec<(&str, (usize, usize))> = by.into_iter().collect();
         counts.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
-        let rows: Vec<Vec<Cell>> = counts
-            .iter()
-            .map(|(l, (n, b))| vec![Cell::from(*l), Cell::from(*n), Cell::from(*b)])
-            .collect();
+        let rows: Vec<Vec<Cell>> =
+            counts.iter().map(|(l, (n, b))| vec![Cell::from(*l), Cell::from(*n), Cell::from(*b)]).collect();
         d.table("by_lint", &["lint", "count", "blocking"], &rows);
     }
     let mut hints = Vec::new();
     if source == "mutants" {
         if !all.is_empty() {
-            hints.push("Each row is a change no test noticed: add a test that fails on it, then rerun `check.sh mutants`".to_owned());
+            hints.push(
+                "Each row is a change no test noticed: add a test that fails on it, then rerun `check.sh mutants`"
+                    .to_owned(),
+            );
         }
-        hints.push(format!(
-            "Full report: {out}/mutants.toon, mutant diffs: {out}/logs/mutants.log"
-        ));
+        hints.push(format!("Full report: {out}/mutants.toon, mutant diffs: {out}/logs/mutants.log"));
     } else {
         if sel.len() > shown.len() {
-            hints.push(format!(
-                "Run `.rust-guardrails/check.sh findings --limit 0` to show all {}",
-                sel.len()
-            ));
+            hints.push(format!("Run `.rust-guardrails/check.sh findings --limit 0` to show all {}", sel.len()));
         }
         if !all.is_empty() {
-            hints.push("Run `.rust-guardrails/check.sh findings --lint <lint>` or `--path <dir>` for one slice".to_owned());
+            hints.push(
+                "Run `.rust-guardrails/check.sh findings --lint <lint>` or `--path <dir>` for one slice".to_owned(),
+            );
             if cfg.mode == Mode::Audit {
-                hints.push(
-                    "After fixing a batch, run `.rust-guardrails/check.sh ratchet`".to_owned(),
-                );
+                hints.push("After fixing a batch, run `.rust-guardrails/check.sh ratchet`".to_owned());
             }
-            hints.push(format!(
-                "Full report: {out}/findings.toon, logs: {out}/logs/"
-            ));
+            hints.push(format!("Full report: {out}/findings.toon, logs: {out}/logs/"));
         }
     }
     d.hints(&hints);
@@ -1777,9 +1382,7 @@ mod tests {
     #[test]
     fn rustflags_detection_needs_a_flag_boundary() {
         assert!(allows_lints("rustflags = [\"-Aclippy::unwrap_used\"]"));
-        assert!(allows_lints(
-            "rustflags = \"-C debuginfo=0 -Aclippy::unwrap_used\""
-        ));
+        assert!(allows_lints("rustflags = \"-C debuginfo=0 -Aclippy::unwrap_used\""));
         assert!(allows_lints("rustflags = ['--cap-lints', 'allow']"));
         assert!(!allows_lints("rustflags = [\"-Ctarget-cpu=native\"]"));
         assert!(!allows_lints("name = \"x-Ay\""));
@@ -1797,22 +1400,10 @@ mod tests {
     #[test]
     fn rule_requirements_read_cargo_lock() {
         let lock: DocumentMut = "[[package]]\nname = \"axum\"\nversion = \"0.8.4\"\n\n[[package]]\nname = \"sqlx-sqlite\"\nversion = \"0.9.1\"\n".parse().unwrap();
-        assert!(requirement_holds(
-            "# requires: axum >= 0.8\nid: a\n",
-            Some(&lock)
-        ));
-        assert!(!requirement_holds(
-            "# requires: axum >= 0.9\nid: a\n",
-            Some(&lock)
-        ));
-        assert!(requirement_holds(
-            "# requires: sqlx-sqlite\nid: s\n",
-            Some(&lock)
-        ));
-        assert!(!requirement_holds(
-            "# requires: tokio\nid: t\n",
-            Some(&lock)
-        ));
+        assert!(requirement_holds("# requires: axum >= 0.8\nid: a\n", Some(&lock)));
+        assert!(!requirement_holds("# requires: axum >= 0.9\nid: a\n", Some(&lock)));
+        assert!(requirement_holds("# requires: sqlx-sqlite\nid: s\n", Some(&lock)));
+        assert!(!requirement_holds("# requires: tokio\nid: t\n", Some(&lock)));
         assert!(!requirement_holds("# requires: axum\n", None));
         assert!(requirement_holds("id: plain\n", None));
     }

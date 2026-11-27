@@ -38,11 +38,9 @@ fn main() -> ExitCode {
             print!("{USAGE}");
             0
         }
-        Some(other) => util::Fail::usage(
-            format!("unknown command {other}"),
-            "rust-guardrails setup|check|install-tools",
-        )
-        .print(),
+        Some(other) => {
+            util::Fail::usage(format!("unknown command {other}"), "rust-guardrails setup|check|install-tools").print()
+        }
     };
     ExitCode::from(code)
 }

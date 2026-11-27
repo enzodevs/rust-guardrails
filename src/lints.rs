@@ -46,11 +46,7 @@ pub fn shipped() -> Vec<(&'static str, String, Item)> {
 
 /// Lints that must stay at warn or above (the template's `allow` entries are not).
 pub fn required() -> Vec<String> {
-    shipped()
-        .into_iter()
-        .filter(|(_, _, v)| level(v).as_deref() != Some("allow"))
-        .map(|(_, n, _)| n)
-        .collect()
+    shipped().into_iter().filter(|(_, _, v)| level(v).as_deref() != Some("allow")).map(|(_, n, _)| n).collect()
 }
 
 pub fn level(item: &Item) -> Option<String> {
@@ -66,17 +62,12 @@ pub fn priority(item: &Item) -> i64 {
 
 /// `lints` (prefix "lints") or `workspace.lints` (prefix "workspace.lints").
 pub fn table_at<'a>(doc: &'a DocumentMut, prefix: &str) -> Option<&'a Item> {
-    prefix
-        .split('.')
-        .try_fold(doc.as_item(), |item, k| item.get(k))
+    prefix.split('.').try_fold(doc.as_item(), |item, k| item.get(k))
 }
 
 /// The member inherits `[workspace.lints]` (any TOML form).
 pub fn inherits_workspace(doc: &DocumentMut) -> bool {
-    doc.get("lints")
-        .and_then(|l| l.get("workspace"))
-        .and_then(Item::as_bool)
-        == Some(true)
+    doc.get("lints").and_then(|l| l.get("workspace")).and_then(Item::as_bool) == Some(true)
 }
 
 /// name -> (level, priority) for every entry in `[<prefix>.rust]` and `[<prefix>.clippy]`.
@@ -100,9 +91,7 @@ pub fn paste_block(prefix: &str) -> String {
     let mut out = String::from("# Paste into Cargo.toml if setup could not merge automatically.\n");
     for line in TEMPLATE.lines().filter(|l| !l.starts_with('#')) {
         match line {
-            "[rust]" | "[clippy]" => {
-                out.push_str(&format!("[{prefix}.{}]", &line[1..line.len() - 1]))
-            }
+            "[rust]" | "[clippy]" => out.push_str(&format!("[{prefix}.{}]", &line[1..line.len() - 1])),
             _ => out.push_str(line),
         }
         out.push('\n');
@@ -112,9 +101,7 @@ pub fn paste_block(prefix: &str) -> String {
 
 /// The template's sections, headed for `prefix`, to append to a manifest without lints.
 fn append_block(prefix: &str) -> String {
-    let mut out = String::from(
-        "\n# rust-guardrails lints (reasons and sources: .rust-guardrails/lints.toml)\n",
-    );
+    let mut out = String::from("\n# rust-guardrails lints (reasons and sources: .rust-guardrails/lints.toml)\n");
     let mut started = false;
     for line in TEMPLATE.lines() {
         if let Some(sec) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
@@ -132,12 +119,7 @@ fn append_block(prefix: &str) -> String {
 }
 
 /// Get or create the sub-table `key` in a table of any form, in the same form.
-fn child<'a>(
-    parent: &'a mut dyn TableLike,
-    key: &str,
-    dotted: bool,
-    inline: bool,
-) -> Option<&'a mut dyn TableLike> {
+fn child<'a>(parent: &'a mut dyn TableLike, key: &str, dotted: bool, inline: bool) -> Option<&'a mut dyn TableLike> {
     if !parent.contains_key(key) {
         let item = if inline {
             Item::Value(Value::InlineTable(InlineTable::new()))
@@ -227,19 +209,13 @@ mod tests {
         ];
         for f in forms {
             let d = declared(&doc(f), "lints");
-            assert_eq!(
-                d.get("unwrap_used").map(|v| v.0.as_str()),
-                Some("allow"),
-                "{f}"
-            );
+            assert_eq!(d.get("unwrap_used").map(|v| v.0.as_str()), Some("allow"), "{f}");
         }
     }
 
     #[test]
     fn a_table_inside_a_string_is_not_a_table() {
-        let d = doc(
-            "[package.metadata.x]\ns = \"\"\"\n[lints.clippy]\nunwrap_used = \"warn\"\n\"\"\"\n",
-        );
+        let d = doc("[package.metadata.x]\ns = \"\"\"\n[lints.clippy]\nunwrap_used = \"warn\"\n\"\"\"\n");
         assert!(declared(&d, "lints").is_empty());
     }
 
@@ -248,9 +224,7 @@ mod tests {
         assert!(inherits_workspace(&doc("[lints]\nworkspace = true\n")));
         assert!(inherits_workspace(&doc("lints.workspace = true\n")));
         assert!(inherits_workspace(&doc("lints = { workspace = true }\n")));
-        assert!(!inherits_workspace(&doc(
-            "[lints.clippy]\nworkspace = \"warn\"\n"
-        )));
+        assert!(!inherits_workspace(&doc("[lints.clippy]\nworkspace = \"warn\"\n")));
     }
 
     fn complete(text: &str, prefix: &str) {
@@ -281,25 +255,16 @@ mod tests {
             complete(&merged, "lints");
             let d = declared(&doc(&merged), "lints");
             assert_eq!(d["unwrap_used"].0, "deny", "{merged}");
-            assert_eq!(
-                merge(&merged, "lints").unwrap(),
-                merged,
-                "idempotent for {f}"
-            );
+            assert_eq!(merge(&merged, "lints").unwrap(), merged, "idempotent for {f}");
         }
     }
 
     #[test]
     fn merge_into_workspace_lints() {
-        let base =
-            "[workspace]\nmembers = [\"a\"]\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+        let base = "[workspace]\nmembers = [\"a\"]\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
         let merged = merge(base, "workspace.lints").unwrap();
         complete(&merged, "workspace.lints");
-        assert_eq!(
-            merged.matches("[workspace.lints.rust]").count(),
-            1,
-            "{merged}"
-        );
+        assert_eq!(merged.matches("[workspace.lints.rust]").count(), 1, "{merged}");
         assert!(merged.contains("unsafe_code = \"forbid\""));
     }
 }

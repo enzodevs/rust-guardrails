@@ -68,10 +68,7 @@ fn ident(t: &TokenTree) -> Option<String> {
     match t {
         TokenTree::Ident(i) => {
             let s = i.to_string();
-            Some(
-                s.strip_prefix("r#")
-                    .map_or_else(|| s.clone(), str::to_owned),
-            )
+            Some(s.strip_prefix("r#").map_or_else(|| s.clone(), str::to_owned))
         }
         _ => None,
     }
@@ -79,19 +76,14 @@ fn ident(t: &TokenTree) -> Option<String> {
 
 fn paren(t: Option<&TokenTree>) -> Option<Vec<TokenTree>> {
     match t {
-        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => {
-            Some(g.stream().into_iter().collect())
-        }
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => Some(g.stream().into_iter().collect()),
         _ => None,
     }
 }
 
 /// Split a token list at top-level commas.
 fn split_commas(tokens: &[TokenTree]) -> Vec<&[TokenTree]> {
-    tokens
-        .split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
-        .filter(|s| !s.is_empty())
-        .collect()
+    tokens.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')).filter(|s| !s.is_empty()).collect()
 }
 
 /// `clippy :: all` -> "clippy::all"; None when the item is not a plain path.
@@ -123,10 +115,9 @@ fn attr_offends(body: &[TokenTree]) -> bool {
         return false;
     };
     match name.as_str() {
-        "allow" | "expect" => split_commas(&args)
-            .iter()
-            .filter_map(|item| path_of(item))
-            .any(|p| SILENCERS.contains(&p.as_str())),
+        "allow" | "expect" => {
+            split_commas(&args).iter().filter_map(|item| path_of(item)).any(|p| SILENCERS.contains(&p.as_str()))
+        }
         "cfg" => mentions_clippy(&args),
         "cfg_attr" => {
             let parts = split_commas(&args);
@@ -151,43 +142,22 @@ mod tests {
     fn catches_every_layout() {
         assert_eq!(hits("#![allow(warnings)]\nfn a() {}\n"), [1]);
         assert_eq!(hits("#![allow(dead_code, warnings)]\n"), [1]);
-        assert_eq!(
-            hits("fn a() {}\n#![allow(\n    dead_code,\n    clippy::allow_attributes,\n)]\n"),
-            [2]
-        );
-        assert_eq!(
-            hits("#[expect(clippy :: pedantic, reason = \"x\")]\nfn a() {}\n"),
-            [1]
-        );
+        assert_eq!(hits("fn a() {}\n#![allow(\n    dead_code,\n    clippy::allow_attributes,\n)]\n"), [2]);
+        assert_eq!(hits("#[expect(clippy :: pedantic, reason = \"x\")]\nfn a() {}\n"), [1]);
         assert_eq!(hits("#[cfg(not(clippy))]\nfn hidden() {}\n"), [1]);
-        assert_eq!(
-            hits("#[cfg(all(not(clippy), unix))]\nfn hidden() {}\n"),
-            [1]
-        );
-        assert_eq!(
-            hits("#[cfg_attr(clippy, allow(clippy::unwrap_used))]\nfn a() {}\n"),
-            [1]
-        );
+        assert_eq!(hits("#[cfg(all(not(clippy), unix))]\nfn hidden() {}\n"), [1]);
+        assert_eq!(hits("#[cfg_attr(clippy, allow(clippy::unwrap_used))]\nfn a() {}\n"), [1]);
         assert_eq!(hits("#[cfg_attr(test, allow(warnings))]\nmod t {}\n"), [1]);
         assert_eq!(hits("mod m {\n    #![allow(r#warnings)]\n}\n"), [2]);
-        assert_eq!(
-            hits("macro_rules! m { () => { #[allow(warnings)] fn x() {} } }\n"),
-            [1]
-        );
+        assert_eq!(hits("macro_rules! m { () => { #[allow(warnings)] fn x() {} } }\n"), [1]);
     }
 
     #[test]
     fn ignores_comments_strings_and_ordinary_attributes() {
         assert!(hits("// never #![allow(warnings)] or cfg(not(clippy))\nfn a() {}\n").is_empty());
-        assert!(
-            hits("/* #![allow(warnings)] */\nconst S: &str = \"#![allow(warnings)]\";\n")
-                .is_empty()
-        );
+        assert!(hits("/* #![allow(warnings)] */\nconst S: &str = \"#![allow(warnings)]\";\n").is_empty());
         assert!(hits("/// Do not write `#[allow(warnings)]`.\nfn a() {}\n").is_empty());
-        assert!(
-            hits("#[expect(clippy::unwrap_used, reason = \"checked above\")]\nfn a() {}\n")
-                .is_empty()
-        );
+        assert!(hits("#[expect(clippy::unwrap_used, reason = \"checked above\")]\nfn a() {}\n").is_empty());
         assert!(hits("#[cfg(test)]\n#[derive(Debug)]\nstruct S;\n").is_empty());
         assert!(hits("const R: &str = r#\"#[cfg(not(clippy))]\"#;\n").is_empty());
     }
