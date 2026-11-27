@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/hero.webp" width="100%" alt="rust-guardrails: a copper letter R inside a gear, on a shield between two highway guardrails, surrounded by checkmark and code-bracket tokens">
+  <img src="docs/readme/hero.webp" width="100%" alt="rust-guardrails: a hand-forged letter R inside a copper gear, on a shield between two highway guardrails">
 </p>
 
 <h1 align="center">rust-guardrails</h1>
