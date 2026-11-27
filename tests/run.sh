@@ -46,10 +46,13 @@ if (cd "$REPO" && cargo test -q --locked >"$WORK/unit.log" 2>&1); then ok "cargo
 
 # ---------- builtin ast-grep rules: every HIT line matches, no NO line does ----------
 FX="$REPO/tests/fixtures/rules.rs"
+# The pinned ast-grep (CI has no other), else whatever is on PATH.
+SG=ast-grep
+for d in "$RUST_GUARDRAILS_HOME"/bin/.store/ast-grep-*/; do [ -x "${d}ast-grep" ] && SG="${d}ast-grep"; done
 for rule in "$REPO"/templates/builtin-rules/*.yml; do
   id="$(awk '/^id:/ { print $2 }' "$rule")"
   want="$(grep -n "HIT $id\$" "$FX" | cut -d: -f1 | paste -sd, -)"
-  got="$(ast-grep scan -r "$rule" "$FX" --json=stream 2>/dev/null | jq -r '.range.start.line + 1' | sort -n | paste -sd, -)"
+  got="$("$SG" scan -r "$rule" "$FX" --json=stream 2>/dev/null | jq -r '.range.start.line + 1' | sort -n | paste -sd, -)"
   if [ -n "$want" ] && [ "$want" = "$got" ]; then ok "rule $id matches exactly its fixture lines"; else bad "rule $id matches exactly its fixture lines" "want $want got $got"; fi
 done
 
