@@ -230,7 +230,8 @@ impl Setup {
             if lints::inherits_workspace(&doc) {
                 self.act(&shown, "unchanged", "inherits [workspace.lints]");
             } else if doc.get("lints").is_some() {
-                self.act(&shown, "kept", "has its own [lints]; drift checks it");
+                // A member with its own table does not read [workspace.lints]: complete its table.
+                self.merge_lints(&m, "lints")?;
             } else {
                 let sep = if text.ends_with('\n') || text.is_empty() { "" } else { "\n" };
                 let new = same_line_endings(&text, &format!("{text}{sep}\n[lints]\nworkspace = true\n"));

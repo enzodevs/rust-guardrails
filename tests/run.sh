@@ -281,6 +281,20 @@ printf '#![allow(warnings)]\n' >"$F/src/sub/inner.rs" && printf '#[path = "sub/i
 out="$(check_in "$F" fast)"; rc=$?
 code "a member compiling a file from a non-member dir is still scanned" "$rc" 1 "$out"
 
+# a workspace whose root package keeps its own [lints] (not inherited)
+J="$WORK/ownlints"; mkdir -p "$J/src" "$J/crates/a/src"
+printf '[workspace]\nmembers = ["crates/a"]\n\n[package]\nname = "rgt-ownlints"\nversion = "0.1.0"\nedition = "2024"\n\n[lints.clippy]\nunwrap_used = "deny"\n' >"$J/Cargo.toml"
+printf 'fn main() {}\n' >"$J/src/main.rs"
+printf '[package]\nname = "rgt-a"\nversion = "0.1.0"\nedition = "2024"\n' >"$J/crates/a/Cargo.toml"
+printf 'pub fn a() {}\n' >"$J/crates/a/src/lib.rs"
+git -C "$J" init -q
+out="$(setup_in "$J")"
+has "own [lints] of a workspace member completed" "$(cat "$J/Cargo.toml")" 'expect_used = "warn"'
+has "own [lints] keeps its level" "$(cat "$J/Cargo.toml")" 'unwrap_used = "deny"'
+has "other members inherit" "$(cat "$J/crates/a/Cargo.toml")" "workspace = true"
+out="$(check_in "$J" fast)"; rc=$?
+code "workspace with an own-lints root passes" "$rc" 0 "$out"
+
 # ---------- project-owned files survive ----------
 B="$(new_crate brown)"
 printf '# Team rules\n\nKeep it simple.\n' >"$B/CLAUDE.md"; ln -s CLAUDE.md "$B/AGENTS.md"
