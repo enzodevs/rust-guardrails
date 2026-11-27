@@ -1,0 +1,21 @@
+name: Bypass
+description: The gate passes code it should block
+labels: [bypass]
+body:
+  - type: markdown
+    attributes:
+      value: If this can be used against a project that relies on the gate, report it privately instead (see SECURITY.md).
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: From a project set up with rust-guardrails to a passing check.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: rust-guardrails and rustc
+    validations:
+      required: true

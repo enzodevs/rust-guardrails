@@ -1,0 +1,33 @@
+name: False positive
+description: The gate blocks code that is correct
+labels: [false positive]
+body:
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: The smallest code or manifest that reproduces it.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: check.sh output
+      description: The finding rows, as printed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is correct
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: rust-guardrails, rustc, and the relevant crates
+    validations:
+      required: true

@@ -9,6 +9,7 @@ An agent skill that turns Rust best practices into checks that fail, not instruc
 
 <p align="center">
   <a href="https://crates.io/crates/rust-guardrails"><img src="https://img.shields.io/crates/v/rust-guardrails?style=flat-square&color=e8590c&logo=rust&logoColor=white" alt="crates.io version"></a>
+  <a href="https://github.com/enzodevs/rust-guardrails/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/enzodevs/rust-guardrails/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2f3640?style=flat-square" alt="MIT license"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-1.88%2B-b7410e?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.88+"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-4b5563?style=flat-square" alt="Linux and macOS">
@@ -236,6 +237,9 @@ tests/run.sh                 # end-to-end self-test in throwaway projects
 cargo clippy --all-targets   # the crate passes its own lint set
 shellcheck scripts/*.sh templates/*.sh tests/*.sh
 ```
+
+Contributions are welcome, especially false positives and bypasses: see
+[CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## 📄 License
 
