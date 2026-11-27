@@ -953,7 +953,13 @@ impl Ctx {
             if let Some((_, m)) = line.split_once(" -- ") {
                 manifest = self.rel(m.trim_end_matches(':'));
             } else if let Some(dep) = line.strip_prefix('\t') {
-                found.push((manifest.clone(), format!("unused dependency {dep}")));
+                // machete reads source text, so crates used only by macro expansions look unused.
+                found.push((
+                    manifest.clone(),
+                    format!(
+                        "unused dependency {dep}; if cargo check fails without it, a macro uses it: list it in [package.metadata.cargo-machete] ignored"
+                    ),
+                ));
             }
         }
         for (m, msg) in found {
