@@ -107,10 +107,9 @@ chmod +x "$GR/check.sh" "$GR/install-tools.sh"
 # never changes an existing entry (drift reports lowered ones). Rolled back if
 # cargo can no longer read the manifests.
 merge_lints() { # manifest prefix
-  local manifest="$1" prefix="$2" backup tmp before after
+  local manifest="$1" prefix="$2" backup tmp
   backup="$(mktemp)"; tmp="$(mktemp)"
   cp "$manifest" "$backup"
-  before="$(cksum <"$manifest")"
   awk -v p="$prefix" -v tpl="$T/lints.toml" '
     BEGIN {
       while ((getline l < tpl) > 0) {
@@ -149,9 +148,8 @@ merge_lints() { # manifest prefix
         for (j = 1; j <= n[s]; j++) print line[s, order[s, j]]
       }
     }' "$manifest" >"$tmp"
+  if cmp -s "$tmp" "$manifest"; then rm -f "$tmp" "$backup"; act "$(rel "$manifest")" unchanged "[$prefix] complete"; return; fi
   cat "$tmp" >"$manifest"; rm -f "$tmp"
-  after="$(cksum <"$manifest")"
-  if [ "$before" = "$after" ]; then act "$(rel "$manifest")" unchanged "[$prefix] complete"; rm -f "$backup"; return; fi
   if manifests_valid; then act "$(rel "$manifest")" updated "added missing lints to [$prefix]"; rm -f "$backup"
   else write_back "$backup" "$manifest"; act "$(rel "$manifest")" kept "could not merge into [$prefix] safely; merge .rust-guardrails/lints-$prefix.toml by hand"; fi
 }
@@ -167,7 +165,8 @@ for p in lints workspace.lints; do
   managed "$GR/.lints-$p.tmp" "$GR/lints-$p.toml"; rm -f "$GR/.lints-$p.tmp"
 done
 
-if [ "$MEMBER_COUNT" -gt 1 ] || [ "$ROOT_IS_PACKAGE" = 0 ]; then
+if [ "$MEMBER_COUNT" -gt 1 ] || [ "$ROOT_IS_PACKAGE" = 0 ] || inherits_workspace "$ROOT_MANIFEST" ||
+  grep -q '^[[:space:]]*\[workspace\.lints' "$ROOT_MANIFEST"; then
   if uses_other_lints_form "$ROOT_MANIFEST" && ! grep -q '^[[:space:]]*\[workspace\.lints' "$ROOT_MANIFEST"; then
     act Cargo.toml kept "workspace lints use a dotted or inline form; merge .rust-guardrails/lints-workspace.lints.toml by hand"
   else
@@ -210,8 +209,10 @@ owned "$T/deny.toml" "$ROOT/deny.toml"
 GIT_TOP="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null || true)"
 if [ -z "$GIT_TOP" ]; then
   act lefthook.yml skipped "not a git repository; rerun setup after git init"
+  [ "$CI" = 1 ] && act .github/workflows skipped "not a git repository; --ci wrote nothing"
 elif [ "$(cd "$GIT_TOP" && pwd -P)" != "$(cd "$ROOT" && pwd -P)" ]; then
   act lefthook.yml skipped "Cargo root is inside a larger git repo; add the jobs from templates/lefthook.yml to that repo's hook config with root set"
+  [ "$CI" = 1 ] && act .github/workflows skipped "Cargo root is inside a larger git repo; add the steps from templates/ci.yml to that repo's workflow with working-directory set"
 else
   existing=""
   for c in lefthook.yml lefthook.yaml lefthook.toml lefthook.json .lefthook.yml .lefthook.yaml .lefthook.toml .lefthook.json \
@@ -312,7 +313,9 @@ elif [ "$NEW_CFG" = 1 ]; then
   "$GR/check.sh" all >/dev/null 2>&1
   [ -f "$FINDINGS" ] || die "check.sh produced no report" "run .rust-guardrails/check.sh to see why"
   n="$(jq 'map(select(.kind != "advisory")) | length' "$FINDINGS")"
-  if [ "$n" = 0 ]; then cfg_set mode '"enforce"'; REASON="zero findings in the full gate"
+  skipped="$(jq -r '[.[] | select(.status == "skipped" and (.note | startswith("no rules") | not)) | .step] | join(" ")' "$(dirname "$FINDINGS")/steps.json")"
+  if [ -n "$skipped" ]; then REASON="steps not measured ($skipped): staying in audit; install the tools and run check.sh ratchet"
+  elif [ "$n" = 0 ]; then cfg_set mode '"enforce"'; REASON="zero findings in the full gate"
   else REASON="$n findings in the full gate: audit first, then ratchet"; fi
 else
   REASON="kept existing mode (use --mode to change)"

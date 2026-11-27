@@ -104,7 +104,12 @@ install_from_release() {
   local dest="$BIN_DIR/.store/$tool-$version" tmp="$WORK/$tool" actual file
   mkdir -p "$tmp"
   echo "installing $tool $version" >&2
-  curl -fsSL --retry 2 -o "$tmp/download" "$url"
+  # Runs inside `if`, where set -e is off: every step checks its own status.
+  if ! curl -fsSL --retry 2 -o "$tmp/download" "$url"; then
+    echo "error: download failed for $tool $version ($url)"
+    echo "help: check the network and rerun; nothing was installed"
+    return 1
+  fi
   actual="$(sha256_of "$tmp/download")"
   if [ "$actual" != "$sha" ]; then
     echo "error: checksum mismatch for $tool $version"
@@ -113,12 +118,12 @@ install_from_release() {
     echo "help: nothing was installed; the download may be tampered with or the pin is wrong"
     return 1
   fi
-  mkdir -p "$tmp/out"
+  mkdir -p "$tmp/out" || return 1
   case "$kind" in
     bin) cp "$tmp/download" "$tmp/out/$tool" ;;
     tgz) tar -xzf "$tmp/download" -C "$tmp/out" ;;
     zip) unzip -q "$tmp/download" -d "$tmp/out" ;;
-  esac
+  esac || { echo "error: could not unpack the $tool $version download"; return 1; }
   file="$(find "$tmp/out" -type f -name "$tool" | head -n 1)"
   if [ -z "$file" ]; then
     echo "error: $tool binary not found inside the $tool $version archive"
@@ -130,10 +135,11 @@ install_from_release() {
     return 1
   fi
   # Copy under a temp name, then rename: an interrupted install never leaves a stub.
-  mkdir -p "$dest"
-  cp "$file" "$dest/.$tool.partial"
-  mv -f "$dest/.$tool.partial" "$dest/$tool"
-  ln -sf "$dest/$tool" "$BIN_DIR/$tool"
+  if ! { mkdir -p "$dest" && cp "$file" "$dest/.$tool.partial" && mv -f "$dest/.$tool.partial" "$dest/$tool" &&
+    ln -sf "$dest/$tool" "$BIN_DIR/$tool"; }; then
+    echo "error: could not install $tool into $(tilde "$dest")"
+    return 1
+  fi
 }
 
 install_with_cargo() {
@@ -146,10 +152,11 @@ install_with_cargo() {
   # No pinned binary hash here: cargo verifies crate checksums against the crates.io index.
   echo "installing $tool $version with cargo install --locked (no prebuilt binary for this platform)" >&2
   cargo install --locked --quiet --root "$WORK/cargo-$tool" "$tool@$version" || return 1
-  mkdir -p "$dest"
-  cp "$WORK/cargo-$tool/bin/$tool" "$dest/.$tool.partial"
-  mv -f "$dest/.$tool.partial" "$dest/$tool"
-  ln -sf "$dest/$tool" "$BIN_DIR/$tool"
+  if ! { mkdir -p "$dest" && cp "$WORK/cargo-$tool/bin/$tool" "$dest/.$tool.partial" && mv -f "$dest/.$tool.partial" "$dest/$tool" &&
+    ln -sf "$dest/$tool" "$BIN_DIR/$tool"; }; then
+    echo "error: could not install $tool into $(tilde "$dest")"
+    return 1
+  fi
 }
 
 ensure_rustup_components() {

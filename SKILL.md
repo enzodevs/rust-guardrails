@@ -19,6 +19,10 @@ first unless they asked for it. Then, from the project root:
 <this-skill-dir>/scripts/setup.sh            # add --ci for a GitHub workflow
 ```
 
+`--mode audit|enforce` overrides the measured mode; `--no-install` uses tools
+already on PATH (steps whose tool is missing are skipped, and the project stays
+in audit until they run).
+
 It installs pinned, checksum-verified tools without sudo, writes
 `[lints]`/`[workspace.lints]`, `clippy.toml`, `deny.toml`, `lefthook.yml`,
 `.rust-guardrails/`, and a marked block in `AGENTS.md`. Missing lints are added to
@@ -62,8 +66,9 @@ writes a workflow that does).
 - Lower, remove or `allow` a lint or lint group in `[lints]`, add `-A` or
   `--cap-lints` rustflags, or hide code from clippy with `cfg(not(clippy))`.
   The drift check fails on all of these. A lint that is wrong for this project
-  goes in `exceptions = ["lint: reason"]` in `.rust-guardrails/config.toml`,
-  and you tell the user. Never change `mode`, `generated` or `exceptions`
+  goes in `exceptions = ["lint: reason"]` in `.rust-guardrails/config.toml`;
+  a reviewed attribute in one file goes in `"source:<file>: reason"`. Tell the
+  user about every exception. Never change `mode`, `generated` or `exceptions`
   without the user's approval: every report prints them for review.
 - Use `#[allow(...)]`. Use `#[expect(lint, reason = "...")]`, where the reason
   states the invariant that makes it safe ("regex literal, covered by

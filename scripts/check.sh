@@ -10,6 +10,7 @@
 # Flags (all, fast, findings):
 #   --lint NAME    show only this lint/rule     --path PREFIX  only files under PREFIX
 #   --limit N      rows to show (default 20, 0 = all)
+#   --require-mode MODE  fail unless config.toml mode is MODE (use enforce in CI)
 #   -h, --help     this help                    -V, --version  print version
 # Exit: 0 = no blocking findings, 1 = blocking findings or setup error, 2 = usage error.
 # Filters change what is shown, never the verdict or the exit code.
@@ -40,7 +41,7 @@ LINT_GROUPS="warnings all restriction pedantic nursery style complexity correctn
 
 usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
 
-CMD=all LINT_FILTER="" PATH_FILTER="" LIMIT=20
+CMD=all LINT_FILTER="" PATH_FILTER="" LIMIT=20 REQUIRE_MODE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     all | fast | findings | ratchet) CMD="$1" ;;
@@ -50,11 +51,15 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "error: --limit needs a value"; exit 2; }
       case "$2" in '' | *[!0-9]*) echo "error: --limit must be a number"; exit 2 ;; esac
       LIMIT="$2"; shift ;;
+    --require-mode)
+      [ $# -ge 2 ] || { echo "error: --require-mode needs audit or enforce"; exit 2; }
+      case "$2" in audit | enforce) REQUIRE_MODE="$2" ;; *) echo "error: --require-mode must be audit or enforce"; exit 2 ;; esac
+      shift ;;
     -h | --help) usage; exit 0 ;;
     -V | -v | --version) echo "$VERSION"; exit 0 ;;
     *)
       echo "error: unknown argument $1"
-      echo "help: check.sh [all|fast|findings|ratchet] [--lint NAME] [--path PREFIX] [--limit N]"
+      echo "help: check.sh [all|fast|findings|ratchet] [--lint NAME] [--path PREFIX] [--limit N] [--require-mode MODE]"
       exit 2 ;;
   esac
   shift
@@ -64,8 +69,12 @@ if [ "$CMD" = ratchet ] && { [ -n "$LINT_FILTER" ] || [ -n "$PATH_FILTER" ]; }; 
 fi
 
 fail_setup() {
-  echo "error: $1"
-  [ -n "${2:-}" ] && echo "help: $2"
+  if command -v jq >/dev/null 2>&1 && [ -f "$SELF_DIR/toon.jq" ]; then
+    jq -L "$SELF_DIR" -rn --arg e "$1" --arg h "${2:-}" 'include "toon"; kv("error"; $e), (if $h != "" then kv("help"; $h) else empty end)'
+  else
+    echo "error: $1"
+    [ -n "${2:-}" ] && echo "help: $2"
+  fi
   exit 1
 }
 
@@ -112,7 +121,9 @@ cfg_set() {
 }
 
 MODE="$(cfg_str mode)"
-case "$MODE" in audit | enforce) ;; *) fail_setup "mode must be \"audit\" or \"enforce\" in .rust-guardrails/config.toml (got \"$MODE\")" ;; esac
+case "$MODE" in audit | enforce) ;; *) fail_setup "mode must be audit or enforce in .rust-guardrails/config.toml (got $MODE)" ;; esac
+[ -z "$REQUIRE_MODE" ] || [ "$MODE" = "$REQUIRE_MODE" ] ||
+  fail_setup "mode is $MODE but --require-mode $REQUIRE_MODE was given" "the mode in .rust-guardrails/config.toml was changed; restore it or update the CI call"
 TEST_RUNNER="$(cfg_str test_runner)"
 GENERATED_JSON="$(cfg_list generated | jq -R . | jq -sc 'map(select(. != ""))')"
 ENFORCED_JSON="$(cfg_list enforced | jq -R . | jq -sc 'map(select(. != ""))')"
@@ -140,7 +151,8 @@ trap 'rm -rf "$RUN"' EXIT
 FINDINGS="$RUN/findings.jsonl"
 STEPS="$RUN/steps.jsonl"
 : >"$FINDINGS"; : >"$STEPS"
-LOGS="$OUT_DIR/logs"
+LOGS="$RUN/logs"
+mkdir -p "$LOGS"
 progress() { echo "rust-guardrails: $*" >&2; }
 
 # add_finding step lint file line message [kind]
@@ -202,20 +214,21 @@ step_drift() {
   drift() { add_finding drift guardrails_drift "$1" "${3:-0}" "$2" hard; }
 
   # Exceptions must carry a reason.
+  SOURCE_EXCEPTIONS=""
   while IFS= read -r ex; do
     [ -n "$ex" ] || continue
     case "$ex" in
-      *:*) r="${ex#*:}"; r="${r# }"; [ -n "$r" ] || drift .rust-guardrails/config.toml "exception \"$ex\" has no reason" ;;
-      *) drift .rust-guardrails/config.toml "exception \"$ex\" must be \"lint: reason\"" ;;
+      source:*:*)
+        r="${ex#source:}"; f="${r%%:*}"; r="${r#*:}"; r="${r# }"
+        if [ -n "$f" ] && [ -n "$r" ]; then SOURCE_EXCEPTIONS="$SOURCE_EXCEPTIONS
+$f"; else drift .rust-guardrails/config.toml "exception $ex must be source:<file>: reason"; fi ;;
+      *:*) r="${ex#*:}"; r="${r# }"; [ -n "$r" ] || drift .rust-guardrails/config.toml "exception $ex has no reason" ;;
+      *) drift .rust-guardrails/config.toml "exception $ex must be lint: reason" ;;
     esac
   done <<EOF
 $EXCEPTIONS
 EOF
 
-  # `generated` must not swallow hand-written entry points.
-  for f in src/main.rs src/lib.rs; do
-    if is_generated "$f"; then drift .rust-guardrails/config.toml "a generated glob matches $f; list generated directories, not the whole crate"; break; fi
-  done
 
   # Which manifest holds the lints for each member (own [lints] or the workspace's).
   while IFS= read -r manifest; do
@@ -240,6 +253,9 @@ EOF
     manifest="${h%|*}" prefix="${h##*|}"
     # name level priority, for every entry in [<prefix>.rust] / [<prefix>.clippy]
     lints="$(awk -v p="$prefix" '
+      # TOML multi-line strings can hold text that looks like a table; skip them.
+      { n = gsub(/"""/, "&"); m = gsub(/\047\047\047/, "&"); was = instr; if (n % 2) instr = !instr; if (m % 2) instr = !instr }
+      was || instr { next }
       /^[ \t]*\[/ { s = ($0 ~ "^[ \t]*\\[" p "\\.(rust|clippy)\\][ \t]*$"); next }
       s && /^[ \t]*[a-z0-9_]+[ \t]*=/ {
         name = $0; sub(/[ \t]*=.*/, "", name); gsub(/[ \t]/, "", name)
@@ -277,22 +293,57 @@ EOF
       esac
     done
 
-  # Source-level switches: crate-wide allows of lint groups or of the allow lints, and cfg(clippy) escapes.
+  # Source-level switches: allows of lint groups or of the allow lints, and cfg(clippy)
+  # escapes. Each attribute is joined across lines and matched without whitespace.
   if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
-    files="$(cd "$ROOT" && git ls-files -co --exclude-standard -- '*.rs')"
+    files="$(cd "$ROOT" && git -c core.quotePath=false ls-files -co --exclude-standard -- '*.rs')"
   else
     files="$(cd "$ROOT" && find . -name target -prune -o -name '*.rs' -type f -print | sed 's|^\./||')"
   fi
+  scan="$(mktemp "$RUN/scan.XXXXXX")"
   while IFS= read -r src; do
     [ -n "$src" ] && [ -f "$ROOT/$src" ] || continue
-    is_generated "$src" && continue
-    grep -nE '(allow|expect)\((warnings|clippy::(all|restriction|pedantic|nursery|style|complexity|correctness|suspicious|perf|allow_attributes|allow_attributes_without_reason))\b|cfg\(not\(clippy\)\)|cfg_attr\(clippy' "$ROOT/$src" |
-      while IFS=: read -r line _; do
-        drift "$src" "attribute switches lints off for clippy (lint groups, allow_attributes or cfg(clippy))" "$line"
-      done
+    if is_generated "$src"; then
+      head -n 10 "$ROOT/$src" | grep -qi 'generated' ||
+        drift .rust-guardrails/config.toml "generated glob matches $src, which has no @generated header; narrow the glob"
+      continue
+    fi
+    printf '%s\n' "$SOURCE_EXCEPTIONS" | grep -qxF "$src" && continue
+    printf '%s\n' "$src" >>"$scan"
   done <<EOF
 $files
 EOF
+  if [ -s "$scan" ]; then
+    (cd "$ROOT" && tr '\n' '\000' <"$scan" | xargs -0 awk '
+      function check(b, ln,   t) {
+        t = b; gsub(/[ \t]/, "", t)
+        if (t ~ /^#!?\[(allow|expect)\(/ && t ~ /[(,](warnings|clippy::(all|restriction|pedantic|nursery|style|complexity|correctness|suspicious|perf|allow_attributes|allow_attributes_without_reason))[,)]/) hit(ln)
+        else if (t ~ /^#!?\[cfg(_attr)?\(/ && t ~ /not\(clippy\)/) hit(ln)
+        else if (t ~ /^#!?\[cfg_attr\(/ && t ~ /[(,]clippy[,)]/) hit(ln)
+      }
+      function hit(ln) { print FILENAME "\t" ln }
+      FNR == 1 { inattr = 0; instr = 0 }
+      {
+        line = $0
+        if (!inattr) sub(/(^|[ \t])\/\/.*$/, "", line)
+        i = 1; n = length(line)
+        while (i <= n) {
+          if (!inattr) {
+            if (!match(substr(line, i), /#!?\[/)) break
+            i += RSTART - 1; inattr = 1; depth = 0; buf = ""; start = FNR; instr = 0
+          }
+          c = substr(line, i, 1); buf = buf c
+          if (c == "\"") instr = !instr
+          else if (!instr && c == "[") depth++
+          else if (!instr && c == "]") { depth--; if (depth == 0) { check(buf, start); inattr = 0 } }
+          i++
+        }
+        if (inattr) buf = buf " "
+      }') >"$scan.hits"
+    while IFS="$(printf '\t')" read -r src line; do
+      drift "$src" "attribute switches lints off for clippy (lint groups, allow_attributes or cfg(clippy)); if it is legitimate, add exception source:$src: reason" "$line"
+    done <"$scan.hits"
+  fi
 
   # rustflags that allow or cap lints: env and every cargo config cargo would read here.
   for v in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
@@ -304,7 +355,7 @@ EOF
   while :; do
     for cfgf in "$dir/.cargo/config.toml" "$dir/.cargo/config"; do
       [ -f "$cfgf" ] || continue
-      grep -nE '"(-A|--allow|--cap-lints)|"-A[a-z]' "$cfgf" | while IFS=: read -r line _; do
+      grep -nE '(["'"'"' ]|^)(-A|--allow|--cap-lints)' "$cfgf" | while IFS=: read -r line _; do
         drift "$(relroot "$cfgf")" "rustflags allow or cap lints" "$line"
       done
     done
@@ -477,6 +528,7 @@ jq -sc . "$STEPS" >"$RUN/steps.json"
 printf '%s' "$run_cmd" >"$RUN/source"
 ( LIMIT=0 LINT_FILTER="" PATH_FILTER=""; report "$RUN/findings.json" "$RUN/steps.json" "$run_cmd" ) >"$RUN/findings.toon"
 for f in findings.json steps.json source findings.toon; do mv -f "$RUN/$f" "$OUT_DIR/$f"; done
+rm -rf "$OUT_DIR/logs.old"; mv "$OUT_DIR/logs" "$OUT_DIR/logs.old" 2>/dev/null; mv "$LOGS" "$OUT_DIR/logs"; rm -rf "$OUT_DIR/logs.old"
 
 if [ "$CMD" = ratchet ]; then
   if jq -e 'map(select(.lint | test("^(compile_error|cargo|E[0-9]{4})$"))) | length > 0' "$OUT_DIR/findings.json" >/dev/null; then
@@ -484,20 +536,30 @@ if [ "$CMD" = ratchet ]; then
     echo "help: fix compile errors (check.sh fast), then rerun check.sh ratchet"
     exit 1
   fi
-  rules="$(cat "$SELF_DIR"/rules/*.yml "$SELF_DIR"/rules/*.yaml 2>/dev/null | awk '/^id:/ { print $2 }')"
+  # A skipped step measured nothing: never enforce it, never switch to enforce.
+  skipped=" $(jq -r '[.[] | select(.status == "skipped" and (.note | startswith("no rules") | not)) | .step] | join(" ")' "$OUT_DIR/steps.json") "
+  rules="" extra=""
+  case "$skipped" in *" ast-grep "*) ;; *) rules="$(cat "$SELF_DIR"/rules/*.yml "$SELF_DIR"/rules/*.yaml 2>/dev/null | awk '/^id:/ { print $2 }')" ;; esac
+  case "$skipped" in *" deny "*) ;; *) extra="$extra deny" ;; esac
+  case "$skipped" in *" machete "*) ;; *) extra="$extra unused_dependency" ;; esac
+  skip_note="$(printf '%s' "$skipped" | sed 's/^ *//; s/ *$//')"
   # shellcheck disable=SC2086 # word lists on purpose
-  enforced="$(printf '%s\n' $REQUIRED_LINTS rustfmt unused_dependency deny $rules | jq -R . |
+  enforced="$(printf '%s\n' $REQUIRED_LINTS rustfmt $extra $rules | jq -R . |
     jq -sc --slurpfile f "$OUT_DIR/findings.json" --argjson prev "$ENFORCED_JSON" '
       ($f[0] | map(.lint) | unique) as $hit
       | map(select(. as $l | ($hit | index($l)) == null and (($l != "deny") or ($hit | map(startswith("deny::")) | any | not))))
       | . + $prev | unique')"
   cfg_set enforced "$(printf '%s' "$enforced" | jq -r 'map("\"" + . + "\"") | "[" + join(", ") + "]"')"
   left="$(jq 'map(select(.kind != "advisory")) | length' "$OUT_DIR/findings.json")"
-  [ "$left" = 0 ] && cfg_set mode '"enforce"'
-  TJQ -rn --argjson n "$(printf '%s' "$enforced" | jq length)" --argjson left "$left" '
+  [ "$left" = 0 ] && [ -z "$skip_note" ] && cfg_set mode '"enforce"'
+  TJQ -rn --argjson n "$(printf '%s' "$enforced" | jq length)" --argjson left "$left" --arg skip "$skip_note" '
     include "toon";
-    kv("ratchet"; "done"), kv("mode"; if $left == 0 then "enforce" else "audit" end), kv("enforced"; $n), kv("findings_left"; $left),
-    ([if $left == 0 then "Every check is at zero: the project now runs in enforce mode" else "Fix the next lint, then rerun `.rust-guardrails/check.sh ratchet`" end]
+    kv("ratchet"; "done"), kv("mode"; if $left == 0 and $skip == "" then "enforce" else "audit" end), kv("enforced"; $n), kv("findings_left"; $left),
+    (if $skip != "" then kv("not_measured"; $skip) else empty end),
+    ([ (if $skip != "" then "Steps \($skip) were skipped: run .rust-guardrails/install-tools.sh, then rerun ratchet" else empty end),
+       (if $left > 0 then "Fix the next lint, then rerun `.rust-guardrails/check.sh ratchet`"
+        elif $skip == "" then "Every check is at zero: the project now runs in enforce mode; in CI run `check.sh all --require-mode enforce`"
+        else empty end) ]
      | map({hint: .}) | table("help"; ["hint"]))'
   exit 0
 fi

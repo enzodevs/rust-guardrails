@@ -75,7 +75,10 @@ over-broad `generated` globs, and exceptions without reasons. It cannot stop an
 agent from editing `.rust-guardrails/config.toml` (mode, generated, exceptions)
 or `check.sh` itself. Every report prints mode, exception count and generated
 globs, and those files belong in code review (for example a CODEOWNERS entry
-for `.rust-guardrails/`).
+for `.rust-guardrails/`). Once a project reaches enforce, run
+`check.sh all --require-mode enforce` in CI so flipping the mode back fails.
+A `generated` glob may only match files with an `@generated` header in their
+first ten lines.
 
 ## Tools
 
