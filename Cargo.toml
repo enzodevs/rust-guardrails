@@ -1,0 +1,62 @@
+[package]
+name = "rust-guardrails"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Quality gates for agent-written Rust: curated lints, drift checks, cargo-deny, machete, ast-grep, TOON output"
+include = ["src/**", "templates/**", "LICENSE", "README.md"]
+
+[dependencies]
+globset = "0.4.19"
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
+serde_json = "1.0.154"
+sha2 = "0.11.0"
+toml_edit = "0.25.21"
+
+# rust-guardrails lints (reasons and sources: templates/lints.toml)
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }  # modern idioms (E)
+elided_lifetimes_in_paths = "allow"   # style only (`Formatter<'_>`), no autofix; 70% of findings on a 21k-line brownfield
+unsafe_code = "warn"                  # unsafe needs an explicit, reviewed #[expect] (MS M-UNSAFE)
+let_underscore_drop = "warn"          # `let _ = guard;` drops at once, usually a bug
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unreachable = "warn"                  # `unwrap_or_else(|| unreachable!())` is unwrap in disguise
+unimplemented = "warn"
+dbg_macro = "warn"
+exit = "warn"                         # process::exit skips destructors (E)
+allow_attributes = "warn"             # use #[expect], which fails once the lint stops firing
+allow_attributes_without_reason = "warn"
+redundant_clone = "warn"
+implicit_clone = "warn"
+clone_on_ref_ptr = "warn"             # Arc::clone(&x) makes the cheap clone explicit
+needless_pass_by_value = "warn"
+inefficient_to_string = "warn"
+rc_mutex = "warn"                     # G: avoid Rc/Arc juggling; Rc<Mutex> is never right
+wildcard_imports = "warn"
+enum_glob_use = "warn"
+fn_params_excessive_bools = "warn"    # G: prefer enum over bool in APIs
+struct_excessive_bools = "warn"
+map_err_ignore = "warn"
+let_underscore_must_use = "warn"
+match_wild_err_arm = "warn"
+await_holding_lock = "warn"
+await_holding_refcell_ref = "warn"
+unused_async = "warn"
+large_futures = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
+cast_lossless = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+mem_forget = "warn"
+string_add = "warn"
+match_wildcard_for_single_variants = "warn"
+unused_self = "warn"
+needless_continue = "warn"

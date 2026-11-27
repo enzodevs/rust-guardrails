@@ -2,11 +2,11 @@
 
 An agent skill that makes any Rust project agent-ready: quality rules become
 checks that fail, not instructions an LLM may skip. Works for plain crates,
-workspaces, Axum and Loco apps. Linux and macOS, bash 3.2+, no sudo.
+workspaces, Axum and Loco apps. Linux and macOS; needs only a Rust toolchain, no sudo.
 
 ```sh
 cd my-rust-project
-~/path/to/rust-guardrails/scripts/setup.sh   # install tools, configure, pick mode
+~/path/to/rust-guardrails/scripts/setup.sh   # build once, install tools, configure, pick mode
 .rust-guardrails/check.sh                    # the gate: exit 0 = nothing blocking
 ```
 
@@ -19,9 +19,11 @@ cd my-rust-project
 | `deny.toml` | RustSec advisories, permissive licenses only, no wildcard versions, crates.io only |
 | `lefthook.yml` | pre-commit `check.sh fast`, pre-push `check.sh all` |
 | `AGENTS.md` | a marked block appended or refreshed; the rest of the file is untouched |
-| `.rust-guardrails/` | `check.sh`, `install-tools.sh`, `toon.jq`, lint reference and paste-ready blocks, `config.toml`, ast-grep rules dir |
+| `.rust-guardrails/` | `check.sh` and `install-tools.sh` (shims for the pinned `rust-guardrails` binary), lint reference and paste-ready blocks, `config.toml`, ast-grep rules dir |
 
 Project-owned files that already exist are kept and reported, never overwritten.
+Missing lints are merged into an existing lints table in any TOML form
+(`[lints.clippy]`, dotted `lints.clippy.x`, inline); existing entries are never changed.
 
 **Mode is measured, not guessed.** Zero findings: `enforce` (every finding
 blocks). Otherwise `audit`: everything is reported, only compile errors, failing
@@ -84,28 +86,47 @@ overrides, `#![allow(warnings)]`, `allow(clippy::allow_attributes)`,
 `cfg(not(clippy))`, `-A`/`--cap-lints` rustflags in env or `.cargo/config.toml`,
 over-broad `generated` globs, and exceptions without reasons. It cannot stop an
 agent from editing `.rust-guardrails/config.toml` (mode, generated, exceptions)
-or `check.sh` itself. Every report prints mode, exception count and generated
+or the shims in `.rust-guardrails/`. Every report prints mode, exception count and generated
 globs, and those files belong in code review (for example a CODEOWNERS entry
 for `.rust-guardrails/`). Once a project reaches enforce, run
 `check.sh all --require-mode enforce` in CI so flipping the mode back fails.
 A `generated` glob may only match files with an `@generated` header in their
 first ten lines.
 
+## How it is built
+
+One Rust binary, `rust-guardrails` (`setup`, `check`, `install-tools`), with
+every template compiled in. Manifests and configs are read with a real TOML
+parser (`toml_edit`, which also edits them without losing comments), source
+attributes with a tokenizer (`proc-macro2`), and tool output as JSON
+(`serde_json`). The shipped lint set lives in the binary, so editing a project
+file cannot shrink it.
+
+`scripts/setup.sh` builds the binary from this skill on first use (about 15
+seconds, once per version and source) into
+`~/.local/share/rust-guardrails/bin/.store/rust-guardrails-<version>/`. Each
+project's `.rust-guardrails/check.sh` runs exactly that version; on a machine
+without it, `.rust-guardrails/install-tools.sh` installs it with
+`cargo install --locked rust-guardrails@<version>`, which needs the crate on
+crates.io (not published yet: until then, run the skill's `setup.sh` there).
+
 ## Tools
 
-`install-tools.sh` pins jq, lefthook, cargo-deny, cargo-machete, cargo-nextest
-and ast-grep to official GitHub release binaries, verifies SHA-256 before
-unpacking, and installs to `~/.local/share/rust-guardrails/bin`. Pins are at
-least 7 days old when chosen, and each binary must run `--version` before it is
-installed. Without a prebuilt binary for the platform (today: cargo-deny on
-Intel macOS) it falls back to `cargo install --locked`, which verifies crate
-checksums against the crates.io index instead of a pinned hash.
+`install-tools.sh` pins lefthook, cargo-deny, cargo-machete, cargo-nextest,
+ast-grep and cargo-mutants to official GitHub release binaries, verifies SHA-256
+before unpacking, and installs to `~/.local/share/rust-guardrails/bin`. Pins are
+at least 7 days old when chosen, and each binary must run `--version` before it
+is installed. Without a prebuilt binary for the platform (cargo-deny on Intel
+macOS, cargo-mutants on ARM) it falls back to `cargo install --locked`, which
+verifies crate checksums against the crates.io index instead of a pinned hash.
 
 ## Develop
 
 ```sh
+cargo test          # unit tests: TOON, lint parsing and merging, attribute scanner, config
 tests/run.sh        # end-to-end self-test in throwaway projects
-shellcheck scripts/*.sh tests/*.sh
+cargo clippy --all-targets   # the crate passes its own lint set
+shellcheck scripts/*.sh templates/*.sh tests/*.sh
 ```
 
 ## License

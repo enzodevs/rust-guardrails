@@ -23,10 +23,11 @@ first unless they asked for it. Then, from the project root:
 already on PATH (steps whose tool is missing are skipped, and the project stays
 in audit until they run).
 
-It installs pinned, checksum-verified tools without sudo, writes
+The first run builds the skill's `rust-guardrails` binary (about 15 seconds,
+once). It installs pinned, checksum-verified tools without sudo, writes
 `[lints]`/`[workspace.lints]`, `clippy.toml`, `deny.toml`, `lefthook.yml`,
 `.rust-guardrails/`, and a marked block in `AGENTS.md`. Missing lints are added to
-an existing `[lints]` table; other existing project files are never overwritten.
+an existing `[lints]` table in any TOML form; other existing project files are never overwritten.
 A `kept` row means a manual step, and its note says which (for lints, paste from
 `.rust-guardrails/lints-lints.toml` or `lints-workspace.lints.toml`). Until a
 kept `[lints]` table is complete, drift findings block.

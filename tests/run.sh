@@ -30,25 +30,8 @@ new_crate() { # name [lib]
 setup_in() { (cd "$1" && "$SETUP" --no-install "${@:2}" 2>/dev/null); }
 check_in() { (cd "$1" && .rust-guardrails/check.sh "${@:2}" 2>/dev/null); }
 
-# ---------- TOON encoder (spec v4.4 §7) ----------
-toon() { jq -L "$REPO/scripts" -rn --arg v "$1" 'include "toon"; $v | tv'; }
-t() { local got; got="$(toon "$1")"; if [ "$got" = "$2" ]; then ok "toon $3"; else bad "toon $3" "got [$got] want [$2]"; fi; }
-t "plain text" "plain text" "safe string unquoted"
-t "" '""' "empty quoted"
-t " lead" '" lead"' "leading space quoted"
-t "true" '"true"' "keyword quoted"
-t "42" '"42"' "numeric-like quoted"
-t "1e-6" '"1e-6"' "exponent quoted"
-t "-flag" '"-flag"' "leading dash quoted"
-t "a,b" '"a,b"' "delimiter quoted"
-t "a:b" '"a:b"' "colon quoted"
-t "[x]" '"[x]"' "brackets quoted"
-t 'say "hi"' '"say \"hi\""' "quote escaped"
-t "$(printf 'a\tb')" '"a\tb"' "tab escaped"
-t "$(printf 'a\001b')" '"a\u0001b"' "control as \\u0001"
-t "ação" "ação" "unicode unquoted"
-got="$(jq -L "$REPO/scripts" -rn 'include "toon"; [] | table("findings"; ["a"])')"
-yes_if "toon empty array is key: []" '[ "$got" = "findings: []" ]' "$got"
+# Unit tests cover TOON, lint parsing and merging, the attribute scanner and config.
+if (cd "$REPO" && cargo test -q --locked >"$WORK/unit.log" 2>&1); then ok "cargo test (unit)"; else bad "cargo test (unit)" "$(tail -20 "$WORK/unit.log")"; fi
 
 # ---------- builtin ast-grep rules: every HIT line matches, no NO line does ----------
 FX="$REPO/tests/fixtures/rules.rs"
@@ -58,11 +41,6 @@ for rule in "$REPO"/templates/builtin-rules/*.yml; do
   got="$(ast-grep scan -r "$rule" "$FX" --json=stream 2>/dev/null | jq -r '.range.start.line + 1' | sort -n | paste -sd, -)"
   if [ -n "$want" ] && [ "$want" = "$got" ]; then ok "rule $id matches exactly its fixture lines"; else bad "rule $id matches exactly its fixture lines" "want $want got $got"; fi
 done
-
-# ---------- the shipped lint list in check.sh matches the template ----------
-tpl="$(awk '/^\[/ {next} /=[ \t]*"allow"/ {next} /^[ \t]*[a-z0-9_]+[ \t]*=/ { n=$0; sub(/[ \t]*=.*/, "", n); gsub(/[ \t]/, "", n); print n }' "$REPO/templates/lints.toml" | sort)"
-emb="$(sed -n '/^REQUIRED_LINTS="/,/"$/p' "$REPO/scripts/check.sh" | tr -d '"' | sed 's/^REQUIRED_LINTS=//' | tr ' ' '\n' | grep . | sort)"
-yes_if "REQUIRED_LINTS matches templates/lints.toml" '[ "$tpl" = "$emb" ]' "$(diff <(echo "$tpl") <(echo "$emb"))"
 
 # ---------- greenfield ----------
 P="$(new_crate green)"
@@ -127,6 +105,8 @@ bypass "allow(warnings) in a non-ASCII file name" sh -c "printf '#![allow(warnin
 bypass "rustflags single string" sh -c "mkdir -p '$P/.cargo' && printf '[build]\nrustflags = \"-C debuginfo=0 -Aclippy::unwrap_used\"\n' >'$P/.cargo/config.toml'"
 bypass "fake lints table in a multi-line string" sh -c "awk '/^\[lints.clippy\]/ && !d { d=1; print \"[package.metadata.x]\"; print \"s = \\\"\\\"\\\"\"; while ((getline l < \"$P/.rust-guardrails/lints-lints.toml\") > 0) if (l !~ /^#/) print l; print \"\\\"\\\"\\\"\"; print \"\" } { print }' '$P/Cargo.toml' | sed 's/^unwrap_used = \"warn\"/unwrap_used = \"allow\"/; 0,/unwrap_used = \"allow\"/s//unwrap_used = \"warn\"/' >'$P/x' && mv '$P/x' '$P/Cargo.toml'"
 bypass "rustflags in .cargo/config.toml" sh -c "mkdir -p '$P/.cargo' && printf '[build]\nrustflags = [\"-Aclippy::unwrap_used\"]\n' >'$P/.cargo/config.toml'"
+bypass "allow(warnings) under cfg_attr(test)" sh -c "printf '#![cfg_attr(test, allow(warnings))]\n' | cat - '$P/src/main.rs' >'$P/x' && mv '$P/x' '$P/src/main.rs'"
+bypass "alias replaces clippy" sh -c "mkdir -p '$P/.cargo' && printf '[alias]\nclippy = \"check\"\n' >'$P/.cargo/config.toml'"
 bypass "generated covers everything" sedi 's|^generated = .*|generated = ["**"]|' "$P/.rust-guardrails/config.toml"
 bypass "exception without reason" sedi 's/^exceptions = \[\]/exceptions = ["unwrap_used"]/' "$P/.rust-guardrails/config.toml"
 out="$(cd "$P" && RUSTFLAGS="--cap-lints allow" .rust-guardrails/check.sh fast 2>/dev/null)"
@@ -190,11 +170,15 @@ has "ratchet explains why" "$out" "does not compile"
 # ---------- skipped steps are never ratcheted ----------
 R="$(new_crate skipped)"
 setup_in "$R" --mode audit >/dev/null
+V="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO/Cargo.toml" | head -n 1)"
+GH="${RUST_GUARDRAILS_HOME:-$HOME/.local/share/rust-guardrails}"
+BARE="$WORK/bare-home"; mkdir -p "$BARE/bin/.store/rust-guardrails-$V"
+ln -sf "$GH/bin/.store/rust-guardrails-$V/rust-guardrails" "$BARE/bin/.store/rust-guardrails-$V/rust-guardrails"
 NOTOOLS="$WORK/notools"; mkdir -p "$NOTOOLS"
-for b in cargo rustc cargo-clippy clippy-driver rustfmt cargo-fmt jq git awk sed grep; do
+for b in cargo rustc cargo-clippy clippy-driver rustfmt cargo-fmt rustup git; do
   p="$(command -v "$b")" && ln -sf "$p" "$NOTOOLS/$b"
 done
-out="$(cd "$R" && RUST_GUARDRAILS_HOME="/empty" PATH=":/usr/bin:/bin" .rust-guardrails/check.sh ratchet 2>/dev/null)"
+out="$(cd "$R" && RUST_GUARDRAILS_HOME="$BARE" PATH="$NOTOOLS:/usr/bin:/bin" .rust-guardrails/check.sh ratchet 2>/dev/null)"
 has "ratchet with skipped steps stays in audit" "$out" "mode: audit"
 has "ratchet names the skipped steps" "$out" "not_measured: deny machete"
 hasnt "ratchet does not enforce a skipped deny" "$(grep '^enforced' "$R/.rust-guardrails/config.toml")" '"deny"'
@@ -229,7 +213,8 @@ code "unknown --base fails" "$rc" 1 "$out"
 # ---------- usage errors ----------
 (cd "$P" && .rust-guardrails/check.sh --bogus >/dev/null 2>&1); code "check unknown flag" "$?" 2
 "$SETUP" --bogus >/dev/null 2>&1; code "setup unknown flag" "$?" 2
-hasnt "help does not leak code" "$("$P/.rust-guardrails/check.sh" --help)" "set -uo"
+has "check.sh --help prints usage" "$("$P/.rust-guardrails/check.sh" --help)" "Usage: check.sh"
+has "setup removes the 0.2 toon.jq" "$(printf 'x' >"$P/.rust-guardrails/toon.jq"; setup_in "$P")" ".rust-guardrails/toon.jq,removed"
 
 # ---------- mode is measured with the full gate ----------
 Q="$(new_crate unuseddep)"
@@ -263,6 +248,14 @@ has "existing lint level kept" "$(cat "$B/Cargo.toml")" 'unwrap_used = "deny"'
 yes_if "one [lints.clippy] table" '[ "$(grep -c "^\[lints.clippy\]" "$B/Cargo.toml")" = 1 ]' "$(cat "$B/Cargo.toml")"
 out="$(check_in "$B" fast)"; rc=$?
 code "merged project passes" "$rc" 0 "$out"
+
+O="$(new_crate dotted)"
+printf 'lints.clippy.unwrap_used = "deny"\n' | cat - "$O/Cargo.toml" >"$O/x" && mv "$O/x" "$O/Cargo.toml"
+out="$(setup_in "$O")"
+has "dotted lints form merged" "$(cat "$O/Cargo.toml")" 'lints.clippy.expect_used = "warn"'
+has "dotted form keeps the existing level" "$(cat "$O/Cargo.toml")" 'lints.clippy.unwrap_used = "deny"'
+out="$(check_in "$O" fast)"; rc=$?
+code "dotted-form project passes" "$rc" 0 "$out"
 
 D="$(new_crate damaged)"
 printf '<!-- rust-guardrails:start -->\nold\n\n## Deploy rules\nNever push on Friday.\n' >"$D/AGENTS.md"
