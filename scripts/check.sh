@@ -426,7 +426,8 @@ step_machete() {
   local log="$LOGS/machete.log" rc manifest=""
   if ! command -v cargo-machete >/dev/null 2>&1; then add_step machete skipped "cargo-machete not installed; run .rust-guardrails/install-tools.sh"; return; fi
   progress "cargo machete"
-  (cd "$ROOT" && cargo machete) >"$log" 2>&1
+  # --with-metadata resolves renamed lib names (package foo-rs, lib foo); without it they look unused.
+  (cd "$ROOT" && cargo machete --with-metadata) >"$log" 2>&1
   rc=$?
   while IFS= read -r line; do
     case "$line" in
