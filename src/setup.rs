@@ -1,6 +1,7 @@
 //! `setup`: make the Rust project in the current directory agent-ready.
 //! Idempotent: reruns refresh managed files and never overwrite project-owned ones.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,9 @@ use crate::check::{builtin_rules, metadata, target_dir};
 use crate::config::{self, Config, Mode};
 use crate::lints;
 use crate::toon::{Cell, Doc};
-use crate::util::{Fail, Res, best_effort, cmd, output, progress, succeeds, tilde, tool_path, which, write_through};
+use crate::util::{
+    Fail, Res, best_effort, cmd, output, progress, same_line_endings, succeeds, tilde, tool_path, which, write_through,
+};
 
 const USAGE: &str = "\
 rust-guardrails setup: make the Rust project in the current directory agent-ready.
@@ -167,18 +170,21 @@ impl Setup {
     }
 
     /// Write `new` to a manifest; rolled back if cargo can no longer read the manifests.
-    fn edit_manifest(&self, path: &Path, old: &str, new: &str) -> bool {
+    /// Write `new`; Ok(false) when cargo rejected it and the original was restored.
+    fn edit_manifest(&self, path: &Path, old: &str, new: &str) -> Res<bool> {
         if write_through(path, new).is_err() {
-            return false;
+            return Ok(false);
         }
         if self.manifests_valid() {
-            return true;
+            return Ok(true);
         }
-        best_effort(write_through(path, old));
-        false
+        write_through(path, old).map_err(|e| {
+            Fail::new(format!("could not restore {} after a failed edit ({e})", self.rel(path)), "restore it from git")
+        })?;
+        Ok(false)
     }
 
-    fn merge_lints(&mut self, manifest: &Path, prefix: &str) {
+    fn merge_lints(&mut self, manifest: &Path, prefix: &str) -> Res<()> {
         let shown = self.rel(manifest);
         let old = fs::read_to_string(manifest).unwrap_or_default();
         let paste = format!("merge .rust-guardrails/lints-{prefix}.toml by hand");
@@ -186,13 +192,14 @@ impl Setup {
             None => self.act(&shown, "kept", &format!("[{prefix}] is not a table setup can edit; {paste}")),
             Some(new) if new == old => self.act(&shown, "unchanged", &format!("[{prefix}] complete")),
             Some(new) => {
-                if self.edit_manifest(manifest, &old, &new) {
+                if self.edit_manifest(manifest, &old, &new)? {
                     self.act(&shown, "updated", &format!("added missing lints to [{prefix}]"));
                 } else {
                     self.act(&shown, "kept", &format!("could not merge into [{prefix}] safely; {paste}"));
                 }
             }
         }
+        Ok(())
     }
 
     fn lints(&mut self, meta: &Json) -> Res<()> {
@@ -209,10 +216,10 @@ impl Setup {
             || lints::inherits_workspace(&root_doc)
             || lints::table_at(&root_doc, "workspace.lints").is_some();
         if !workspace {
-            self.merge_lints(&root_manifest, "lints");
+            self.merge_lints(&root_manifest, "lints")?;
             return Ok(());
         }
-        self.merge_lints(&root_manifest, "workspace.lints");
+        self.merge_lints(&root_manifest, "workspace.lints")?;
         for m in members {
             let shown = self.rel(&m);
             let text = fs::read_to_string(&m).unwrap_or_default();
@@ -226,8 +233,8 @@ impl Setup {
                 self.act(&shown, "kept", "has its own [lints]; drift checks it");
             } else {
                 let sep = if text.ends_with('\n') || text.is_empty() { "" } else { "\n" };
-                let new = format!("{text}{sep}\n[lints]\nworkspace = true\n");
-                if self.edit_manifest(&m, &text, &new) {
+                let new = same_line_endings(&text, &format!("{text}{sep}\n[lints]\nworkspace = true\n"));
+                if self.edit_manifest(&m, &text, &new)? {
                     self.act(&shown, "updated", "[lints] workspace = true");
                 } else {
                     self.act(&shown, "kept", "could not add [lints] workspace = true safely");
@@ -272,7 +279,8 @@ impl Setup {
         let hooks_dir = if Path::new(&hooks).is_absolute() { PathBuf::from(&hooks) } else { self.root.join(&hooks) };
         let foreign: Vec<&str> = ["pre-commit", "pre-push"]
             .into_iter()
-            .filter(|h| fs::read_to_string(hooks_dir.join(h)).is_ok_and(|t| !t.contains("lefthook")))
+            // Anything but a hook lefthook wrote (unreadable included) belongs to someone else.
+            .filter(|h| fs::read(hooks_dir.join(h)).is_ok_and(|b| !b.windows(13).any(|w| w == b"call_lefthook")))
             .collect();
         if git(&["config", "--get", "core.hooksPath"]).is_some_and(|p| !p.is_empty()) {
             self.act(
@@ -361,24 +369,24 @@ enum AgentsUpdate {
     New(String, bool),
 }
 
+/// The block is replaced only between one standalone start-marker line and one
+/// later standalone end-marker line; any other marker use is left alone.
 fn agents_update(text: &str) -> AgentsUpdate {
     let starts = text.matches(START).count();
     let ends = text.matches(END).count();
     if starts == 0 && ends == 0 {
         let sep = if text.ends_with('\n') || text.is_empty() { "" } else { "\n" };
-        return AgentsUpdate::New(format!("{text}{sep}\n{AGENTS_BLOCK}"), true);
+        return AgentsUpdate::New(same_line_endings(text, &format!("{text}{sep}\n{AGENTS_BLOCK}")), true);
     }
-    let (Some(s), Some(e)) = (text.find(START), text.find(END)) else {
-        return AgentsUpdate::Damaged;
-    };
-    if starts != 1 || ends != 1 || s > e {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let s = lines.iter().position(|l| l.trim() == START);
+    let e = lines.iter().position(|l| l.trim() == END);
+    let (Some(s), Some(e)) = (s, e) else { return AgentsUpdate::Damaged };
+    if starts != 1 || ends != 1 || s >= e {
         return AgentsUpdate::Damaged;
     }
-    // Replace from the start of the start line through the end of the end line.
-    let line_start = text[..s].rfind('\n').map_or(0, |i| i + 1);
-    let after_end = e + END.len();
-    let line_end = text[after_end..].find('\n').map_or(text.len(), |i| after_end + i + 1);
-    let new = format!("{}{AGENTS_BLOCK}{}", &text[..line_start], &text[line_end..]);
+    let new = format!("{}{AGENTS_BLOCK}{}", lines[..s].concat(), lines[e + 1..].concat());
+    let new = same_line_endings(text, &new);
     if new == text { AgentsUpdate::Same } else { AgentsUpdate::New(new, false) }
 }
 
@@ -400,20 +408,24 @@ fn has_dep(meta: &Json, name: &str) -> bool {
     })
 }
 
-/// Loco: SeaORM entities under src/models/_entities are generated.
-fn generated_globs(root: &Path, meta: &Json) -> Vec<String> {
-    if !has_dep(meta, "loco-rs") {
-        return Vec::new();
+/// Directories where every Rust file carries an `@generated` header (ORM
+/// entities, protobuf code and the like): the topmost such directories, as globs.
+fn generated_globs(root: &Path, files: &[String]) -> Vec<String> {
+    let generated = |f: &String| {
+        fs::read_to_string(root.join(f)).is_ok_and(|t| t.lines().take(10).any(|l| l.contains("@generated")))
+    };
+    let mut dirs: BTreeMap<String, bool> = BTreeMap::new();
+    for f in files {
+        let g = generated(f);
+        let mut dir = Path::new(f).parent();
+        while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
+            let e = dirs.entry(d.display().to_string()).or_insert(true);
+            *e &= g;
+            dir = d.parent();
+        }
     }
-    packages(meta)
-        .iter()
-        .filter_map(|p| Path::new(str_of(p, "manifest_path")).parent().map(Path::to_path_buf))
-        .filter(|d| d.join("src/models/_entities").is_dir())
-        .map(|d| {
-            let rel = d.strip_prefix(root).map(|r| r.display().to_string()).unwrap_or_default();
-            if rel.is_empty() { "src/models/_entities/**".to_owned() } else { format!("{rel}/src/models/_entities/**") }
-        })
-        .collect()
+    let all: Vec<&String> = dirs.iter().filter(|(_, g)| **g).map(|(d, _)| d).collect();
+    all.iter().filter(|d| !all.iter().any(|p| d.starts_with(&format!("{p}/")))).map(|d| format!("{d}/**")).collect()
 }
 
 fn run(a: &Args) -> Res<u8> {
@@ -435,8 +447,12 @@ fn run(a: &Args) -> Res<u8> {
         if !gr.join("config.toml").is_file() {
             return Err(Fail::new("rust-guardrails is not set up here", "run setup.sh first"));
         }
-        let args = ["--root".to_owned(), root.display().to_string(), "ratchet".to_owned()];
-        return Ok(crate::check::main(&args));
+        let status = std::process::Command::new(&exe)
+            .args(["check", "ratchet"])
+            .env("RUST_GUARDRAILS_ROOT", &root)
+            .status()
+            .map_err(|e| Fail::new(format!("cannot run rust-guardrails check ({e})"), ""))?;
+        return Ok(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1));
     }
     if a.install {
         progress("installing tools");
@@ -485,7 +501,8 @@ fn run(a: &Args) -> Res<u8> {
     let cfg_path = gr.join("config.toml");
     let new_cfg = !cfg_path.is_file();
     if new_cfg {
-        let globs = generated_globs(&root, &meta);
+        let target = PathBuf::from(str_of(&meta, "target_directory"));
+        let globs = generated_globs(&root, &crate::check::source_files(&s.path_env, &root, &target));
         s.write(&cfg_path, &config::initial(&globs))?;
         let note = format!("generated = [{}]", globs.join(", "));
         s.act(".rust-guardrails/config.toml", "created", &note);
@@ -502,9 +519,8 @@ fn run(a: &Args) -> Res<u8> {
             best_effort(fs::remove_file(out.join("findings.json")));
             best_effort(
                 std::process::Command::new(&exe)
-                    .args(["check", "--root"])
-                    .arg(&root)
-                    .arg("all")
+                    .args(["check", "all"])
+                    .env("RUST_GUARDRAILS_ROOT", &root)
                     .stdout(std::process::Stdio::null())
                     .status(),
             );
@@ -571,5 +587,9 @@ mod tests {
         assert!(matches!(agents_update("<!-- rust-guardrails:start -->\nold\n"), AgentsUpdate::Damaged));
         let reversed = "<!-- rust-guardrails:end -->\nx\n<!-- rust-guardrails:start -->\n";
         assert!(matches!(agents_update(reversed), AgentsUpdate::Damaged));
+        let inline = "Our block sits between <!-- rust-guardrails:start --> and <!-- rust-guardrails:end -->.\n";
+        assert!(matches!(agents_update(inline), AgentsUpdate::Damaged));
+        let AgentsUpdate::New(crlf, true) = agents_update("# T\r\n") else { panic!("crlf") };
+        assert!(!crlf.replace("\r\n", "").contains('\n'));
     }
 }

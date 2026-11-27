@@ -59,9 +59,13 @@ pub fn guardrails_home() -> PathBuf {
     home().unwrap_or_else(|| PathBuf::from("/tmp")).join(".local/share/rust-guardrails")
 }
 
-/// PATH with the pinned tools first.
+/// PATH with this version's pinned tools first (their store directories, so
+/// another rust-guardrails version re-pointing `bin/` cannot change them).
 pub fn tool_path() -> OsString {
-    let mut dirs = vec![guardrails_home().join("bin")];
+    let home = guardrails_home();
+    let mut dirs: Vec<PathBuf> =
+        crate::tools::TOOLS.iter().map(|(t, v)| home.join("bin/.store").join(format!("{t}-{v}"))).collect();
+    dirs.push(home.join("bin"));
     if let Some(p) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&p));
     }
@@ -127,26 +131,62 @@ pub fn truncate(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-/// Overwrite through the existing path: keeps symlinks and file modes.
+/// Replace a file atomically. A symlink is kept (its target is replaced) and so
+/// is the file mode; an interrupted write never leaves a truncated file.
 pub fn write_through(path: &Path, content: &str) -> io::Result<()> {
-    fs::write(path, content)
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = target.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.rust-guardrails-{}", std::process::id()));
+    let perms = fs::metadata(&target).ok().map(|m| m.permissions());
+    let result = fs::write(&tmp, content)
+        .and_then(|()| perms.map_or(Ok(()), |p| fs::set_permissions(&tmp, p)))
+        .and_then(|()| fs::rename(&tmp, &target));
+    if result.is_err() {
+        best_effort(fs::remove_file(&tmp));
+    }
+    result
+}
+
+/// `new` with the line endings of `original` (CRLF files stay CRLF).
+pub fn same_line_endings(original: &str, new: &str) -> String {
+    if !original.contains("\r\n") {
+        return new.to_owned();
+    }
+    new.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 /// A private directory removed when dropped.
 pub struct TempDir(pub PathBuf);
 
 impl TempDir {
+    /// A new directory only this user can read (mode 0700).
     pub fn new_in(parent: &Path, prefix: &str) -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
         fs::create_dir_all(parent)?;
         for n in 0..1000_u32 {
             let p = parent.join(format!("{prefix}{}-{n}", std::process::id()));
-            match fs::create_dir(&p) {
+            match fs::DirBuilder::new().mode(0o700).create(&p) {
                 Ok(()) => return Ok(Self(p)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
             }
         }
         Err(io::Error::other("no free temp directory name"))
+    }
+}
+
+/// Remove `<prefix><pid>-<n>` directories left by runs whose process is gone.
+pub fn remove_stale(parent: &Path, prefix: &str) {
+    let Ok(entries) = fs::read_dir(parent) else { return };
+    for e in entries.filter_map(Result::ok) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix(prefix).and_then(|r| r.split('-').next()) else { continue };
+        let alive = pid.parse::<u32>().is_ok()
+            && Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        if !alive {
+            best_effort(fs::remove_dir_all(e.path()));
+        }
     }
 }
 

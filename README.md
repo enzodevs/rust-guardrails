@@ -2,7 +2,7 @@
 
 An agent skill that makes any Rust project agent-ready: quality rules become
 checks that fail, not instructions an LLM may skip. Works for plain crates,
-workspaces, Axum and Loco apps. Linux and macOS; needs only a Rust toolchain, no sudo.
+workspaces and framework apps alike. Linux and macOS; needs only a Rust toolchain, no sudo.
 
 ```sh
 cd my-rust-project
@@ -19,6 +19,7 @@ cd my-rust-project
 | `deny.toml` | RustSec advisories, permissive licenses only, no wildcard versions, crates.io only |
 | `lefthook.yml` | pre-commit `check.sh fast`, pre-push `check.sh all` |
 | `AGENTS.md` | a marked block appended or refreshed; the rest of the file is untouched |
+| `generated` | directories where every Rust file has an `@generated` header (ORM entities, protobuf output) are excluded from findings |
 | `.rust-guardrails/` | `check.sh` and `install-tools.sh` (shims for the pinned `rust-guardrails` binary), lint reference and paste-ready blocks, `config.toml`, ast-grep rules dir |
 
 Project-owned files that already exist are kept and reported, never overwritten.
@@ -81,17 +82,33 @@ of `all`, the hooks or CI.
 ## Threat model
 
 The gate stops the common ways an agent makes a check pass without fixing code:
-lowered or removed lints, allowed lint groups, positive-priority `allow`
-overrides, `#![allow(warnings)]`, `allow(clippy::allow_attributes)`,
-`cfg(not(clippy))`, `-A`/`--cap-lints` rustflags in env or `.cargo/config.toml`,
-over-broad `generated` globs, and exceptions without reasons. It cannot stop an
-agent from editing `.rust-guardrails/config.toml` (mode, generated, exceptions)
-or the shims in `.rust-guardrails/`. Every report prints mode, exception count and generated
-globs, and those files belong in code review (for example a CODEOWNERS entry
-for `.rust-guardrails/`). Once a project reaches enforce, run
-`check.sh all --require-mode enforce` in CI so flipping the mode back fails.
-A `generated` glob may only match files with an `@generated` header in their
-first ten lines.
+
+- **Manifests**: lowered or removed lints (checked per section, so a clippy lint
+  in `[lints.rust]` does not count, and `unwrap-used` is `unwrap_used`), allowed
+  lint groups, positive-priority `allow` overrides.
+- **Source**: `allow`/`expect` of `warnings`, lint groups or `allow_attributes`
+  anywhere, including `cfg_attr` and macro input; module-wide `#![allow]` or
+  `#![expect]` of a shipped lint (clippy's `allow_attributes` ignores inner
+  attributes); `cfg`, `cfg_attr` or `cfg_select!` on `clippy`; `ast-grep-ignore`.
+  Every file cargo compiled is scanned (from its dep-info, so `#[path]`,
+  `include!` and gitignored files count), not only the files git lists.
+- **Cargo config and env**, read as TOML: `-A`/`--allow`/`--cap-lints`/`@file`
+  rustflags anywhere, `include`, compiler wrappers other than sccache,
+  `build.rustc`, `[env]` compiler or clippy variables, and aliases or
+  `CARGO_ALIAS_*` that replace `clippy`, `fmt`, `test` and the other gate commands.
+- **clippy.toml** keys that loosen a shipped lint (`max-fn-params-bools` and
+  the like), in every clippy.toml a member reads.
+- **Policy**: over-broad `generated` globs (each matched file needs an
+  `@generated` header in its first ten lines), exceptions without reasons, a
+  malformed config, and, in enforce mode, a missing `deny.toml` or any step that
+  did not run.
+
+It cannot stop an agent from editing `.rust-guardrails/config.toml` (mode,
+generated, exceptions) or the shims in `.rust-guardrails/`. Every report prints
+mode, exception count and generated globs, and those files belong in code
+review (for example a CODEOWNERS entry for `.rust-guardrails/`). Once a project
+reaches enforce, run `check.sh all --require-mode enforce` in CI so flipping
+the mode back fails.
 
 ## How it is built
 
@@ -105,10 +122,11 @@ file cannot shrink it.
 `scripts/setup.sh` builds the binary from this skill on first use (about 15
 seconds, once per version and source) into
 `~/.local/share/rust-guardrails/bin/.store/rust-guardrails-<version>/`. Each
-project's `.rust-guardrails/check.sh` runs exactly that version; on a machine
-without it, `.rust-guardrails/install-tools.sh` installs it with
-`cargo install --locked rust-guardrails@<version>`, which needs the crate on
-crates.io (not published yet: until then, run the skill's `setup.sh` there).
+project's `.rust-guardrails/check.sh` runs exactly that version. The binary
+is not published yet, so a machine without it (a teammate, CI) gets it by
+running the skill's `setup.sh` once; `install-tools.sh` downloads nothing for
+it and says so. The CI template therefore needs that step until a release
+exists (planned: a checksummed download, like the other tools).
 
 ## Tools
 

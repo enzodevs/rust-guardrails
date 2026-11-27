@@ -54,15 +54,15 @@ Embark ships them as `rustflags`; this skill uses the `[lints]` table
   0/1/2, pre-computed totals, explicit empty states, strict flags, truncation
   with totals, and next-step hints.
 - **TOON**: https://github.com/toon-format/toon. Findings are uniform rows,
-  TOON's best case. The encoder in `check.sh` follows spec §7 quoting and
-  escaping and is covered by `tests/run.sh`.
+  TOON's best case. The encoder in `src/toon.rs` follows spec §7 quoting and
+  escaping and is covered by its unit tests.
 
 ## Field lessons
 
-- **Loco 1.3 starter**: its `AGENTS.md` asks for `clippy -D warnings`, while its
-  CI runs `pedantic` + `nursery`. A fresh app passes locally and fails CI on
-  generated SeaORM code (`src/models/_entities`, `clippy::empty_enums`). Hence
-  one gate for local and CI, and `generated` path exclusion.
-- **cargo-nextest** runs each test in its own process. Loco's suites rely on
-  in-process `serial_test` and a shared SQLite database and fail under it,
+- **Framework starters** often lint differently locally and in CI (one starter
+  asks agents for `clippy -D warnings` while its CI runs `pedantic` + `nursery`),
+  and a fresh app can fail CI on generated ORM code. Hence one gate for local
+  and CI, and `generated` paths detected from `@generated` headers.
+- **cargo-nextest** runs each test in its own process. Suites that rely on
+  in-process `serial_test` and a shared SQLite database fail under it,
   while `cargo test` passes. Hence `test_runner = "cargo"` by default.

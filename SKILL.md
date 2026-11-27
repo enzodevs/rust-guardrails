@@ -1,6 +1,6 @@
 ---
 name: rust-guardrails
-description: Make a Rust project agent-ready with enforced quality gates instead of prompt rules. Use when starting, joining, auditing or finishing work in any Rust project (plain crate, workspace, Axum, Loco), when asked to set up lints, clippy, cargo-deny or git hooks for Rust, or before declaring Rust work done.
+description: Make a Rust project agent-ready with enforced quality gates instead of prompt rules. Use when starting, joining, auditing or finishing work in any Rust project (plain crate, workspace, any framework), when asked to set up lints, clippy, cargo-deny or git hooks for Rust, or before declaring Rust work done.
 ---
 
 # rust-guardrails
@@ -81,8 +81,8 @@ writes a workflow that does).
 - Use `#[allow(...)]`. Use `#[expect(lint, reason = "...")]`, where the reason
   states the invariant that makes it safe ("regex literal, covered by
   test_parse"), not "needed" or "fix later".
-- Edit paths listed in `generated` (for example Loco's `src/models/_entities/`).
-  Regenerate them.
+- Edit paths listed in `generated` (code with an `@generated` header, such as
+  ORM entities or protobuf output). Regenerate them with their tool.
 - Skip hooks (`git commit --no-verify`) or edit `lefthook.yml` to pass a commit.
 
 ## 5. Judgment the tools cannot check
@@ -93,8 +93,9 @@ Apply these while writing; review your diff against them before finishing.
   old. Check the version in `Cargo.lock` and read that version's docs
   (docs.rs/<crate>/<version>, or `cargo doc --open`). Axum 0.8 routes are
   `/{id}`, not `/:id`.
-- **Use the framework's batteries.** In Loco, ORM, queue, mailer, storage,
-  cache and auth already exist; read the project's Loco skill before adding a crate.
+- **Use the framework's batteries.** If the project is built on a framework,
+  use what it already provides (ORM, jobs, mail, storage, cache, auth) before
+  adding a crate, and read its docs or agent skill if the repo ships one.
 - **Ownership over clones.** Borrow (`&str`, `&[T]`, `&T`) before cloning;
   `Arc<Mutex<_>>` is for shared mutable state across tasks, not for silencing
   the borrow checker.

@@ -10,6 +10,15 @@ WORK="$(mktemp -d)"
 export CARGO_TARGET_DIR="$WORK/target"   # one shared build dir keeps this fast
 trap 'rm -rf "$WORK"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+# A private guardrails home: the binary is built into it, and the pinned tools
+# already installed in the real home are linked in, so nothing outside $WORK changes.
+REAL_HOME="${RUST_GUARDRAILS_HOME:-$HOME/.local/share/rust-guardrails}"
+export RUST_GUARDRAILS_HOME="$WORK/home"
+mkdir -p "$RUST_GUARDRAILS_HOME/bin/.store"
+for d in "$REAL_HOME"/bin/.store/*; do
+  case "$(basename "$d")" in rust-guardrails-*) ;; *) [ -d "$d" ] && ln -s "$d" "$RUST_GUARDRAILS_HOME/bin/.store/" ;; esac
+done
+V="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO/Cargo.toml" | head -n 1)"
 
 PASS=0 FAIL=0
 ok() { PASS=$((PASS + 1)); echo "ok   $1"; }
@@ -20,6 +29,8 @@ code() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "exit $2, expected $3${
 $4}"; fi; }
 yes_if() { if eval "$2"; then ok "$1"; else bad "$1" "${3:-}"; fi; }
 sedi() { sed -i.bak "$1" "$2" && rm -f "$2.bak"; }
+after() { awk -v h="$1" -v l="$2" '{ print } $0 == h { print l }' "$3" >"$3.x" && mv "$3.x" "$3"; } # header line file
+prepend() { printf '%b' "$1" | cat - "$2" >"$2.x" && mv "$2.x" "$2"; }
 
 new_crate() { # name [lib]
   local dir="$WORK/$1"
@@ -92,9 +103,22 @@ bypass() { # name, then a command that mutates $P; the check must fail with drif
 }
 bypass "lint lowered to allow" sedi 's/^unwrap_used = "warn"/unwrap_used = "allow"/' "$P/Cargo.toml"
 bypass "lint deleted" sedi '/^unwrap_used = /d' "$P/Cargo.toml"
-bypass "group allowed" sh -c "printf '[lints.clippy]\nrestriction = { level = \"allow\", priority = 1 }\n' >/dev/null; sed -i.bak 's/^\[lints.clippy\]/[lints.clippy]\nrestriction = { level = \"allow\", priority = 1 }/' '$P/Cargo.toml'; rm -f '$P/Cargo.toml.bak'"
-bypass "warnings allowed" sh -c "sed -i.bak 's/^\[lints.rust\]/[lints.rust]\nwarnings = { level = \"allow\", priority = 1 }/' '$P/Cargo.toml'; rm -f '$P/Cargo.toml.bak'"
-bypass "priority allow override" sh -c "sed -i.bak 's/^\[lints.clippy\]/[lints.clippy]\nredundant_closure = { level = \"allow\", priority = 5 }/' '$P/Cargo.toml'; rm -f '$P/Cargo.toml.bak'"
+bypass "group allowed" after '[lints.clippy]' 'restriction = { level = "allow", priority = 1 }' "$P/Cargo.toml"
+bypass "warnings allowed" after '[lints.rust]' 'warnings = { level = "allow", priority = 1 }' "$P/Cargo.toml"
+bypass "priority allow override" after '[lints.clippy]' 'redundant_closure = { level = "allow", priority = 5 }' "$P/Cargo.toml"
+bypass "clippy lint moved to [lints.rust]" sh -c "sed -i.bak '/^unwrap_used = /d' '$P/Cargo.toml' && rm -f '$P/Cargo.toml.bak' && awk '{ print } \$0 == \"[lints.rust]\" { print \"unwrap_used = \\\"warn\\\"\"; print \"unknown_lints = \\\"allow\\\"\" }' '$P/Cargo.toml' >'$P/x' && mv '$P/x' '$P/Cargo.toml'"
+bypass "dashed duplicate set to allow" after '[lints.clippy]' 'unwrap-used = "allow"' "$P/Cargo.toml"
+bypass "attribute built by a macro" sh -c "printf 'macro_rules! quiet { (\$m:meta, \$(\$i:item)*) => { \$( #[\$m] \$i )* } }\nquiet! { allow(warnings, clippy::restriction), pub fn q() {} }\n' >>'$P/src/main.rs'"
+bypass "crate-wide allow of a shipped lint" prepend '#![allow(clippy::unwrap_used, reason = "x")]\n' "$P/src/main.rs"
+bypass "cfg_select on clippy" sh -c "printf 'pub fn c(v: Option<u8>) -> u8 { cfg_select! { clippy => { v.unwrap_or(0) } _ => { v.unwrap_or(1) } } }\n' >>'$P/src/main.rs'"
+bypass "shebang hides the file from the scanner" prepend '#!/usr/bin/env cargo "\n#![allow(warnings)]\n' "$P/src/main.rs"
+bypass "gitignored module" sh -c "printf 'src/hid.rs\n' >>'$P/.git/info/exclude' && printf '#![allow(warnings)]\n' >'$P/src/hid.rs' && printf 'mod hid;\n' >>'$P/src/main.rs'"
+bypass "module in a non-.rs file" sh -c "printf '#![allow(warnings)]\n' >'$P/src/bad.inc' && printf '#[path = \"bad.inc\"]\nmod inc;\n' >>'$P/src/main.rs'"
+bypass "TOML-escaped rustflag" sh -c "mkdir -p '$P/.cargo' && printf '[build]\nrustflags = [\"\\\\u002dAclippy::unwrap_used\"]\n' >'$P/.cargo/config.toml'"
+bypass "cargo config include" sh -c "mkdir -p '$P/.cargo' && printf 'include = [{ path = \"more.toml\" }]\n' >'$P/.cargo/config.toml' && printf '[build]\nrustflags = [\"--cap-lints=allow\"]\n' >'$P/.cargo/more.toml'"
+bypass "clippy.toml loosens a shipped lint" sh -c "printf 'max-fn-params-bools = 100\n' >>'$P/clippy.toml'"
+bypass "ast-grep-ignore comment" sh -c "printf '// ast-grep-ignore\nfn ig() {}\n' >>'$P/src/main.rs'"
+bypass "deny.toml deleted in enforce" rm -f "$P/deny.toml"
 bypass "allow(warnings) in source" sh -c "printf '#![allow(warnings)]\n' | cat - '$P/src/main.rs' >'$P/x' && mv '$P/x' '$P/src/main.rs'"
 bypass "allow(allow_attributes) in source" sh -c "printf '#![allow(clippy::allow_attributes, clippy::unwrap_used)]\n' | cat - '$P/src/main.rs' >'$P/x' && mv '$P/x' '$P/src/main.rs'"
 bypass "cfg(not(clippy))" sh -c "printf '#[cfg(not(clippy))]\nfn hidden() {}\n' >>'$P/src/main.rs'"
@@ -103,7 +127,7 @@ bypass "warnings not first in allow list" sh -c "printf '#![allow(dead_code, war
 bypass "not(clippy) nested in cfg(all)" sh -c "printf '#[cfg(all(not(clippy), unix))]\nfn hidden() {}\n' >>'$P/src/main.rs'"
 bypass "allow(warnings) in a non-ASCII file name" sh -c "printf '#![allow(warnings)]\n' >'$P/src/ação.rs' && printf '#[path = \"ação.rs\"]\nmod acao;\n' >>'$P/src/main.rs'"
 bypass "rustflags single string" sh -c "mkdir -p '$P/.cargo' && printf '[build]\nrustflags = \"-C debuginfo=0 -Aclippy::unwrap_used\"\n' >'$P/.cargo/config.toml'"
-bypass "fake lints table in a multi-line string" sh -c "awk '/^\[lints.clippy\]/ && !d { d=1; print \"[package.metadata.x]\"; print \"s = \\\"\\\"\\\"\"; while ((getline l < \"$P/.rust-guardrails/lints-lints.toml\") > 0) if (l !~ /^#/) print l; print \"\\\"\\\"\\\"\"; print \"\" } { print }' '$P/Cargo.toml' | sed 's/^unwrap_used = \"warn\"/unwrap_used = \"allow\"/; 0,/unwrap_used = \"allow\"/s//unwrap_used = \"warn\"/' >'$P/x' && mv '$P/x' '$P/Cargo.toml'"
+bypass "fake lints table in a multi-line string" sh -c "awk '/^\[lints.clippy\]/ && !d { d=1; print \"[package.metadata.x]\"; print \"s = \\\"\\\"\\\"\"; while ((getline l < \"$P/.rust-guardrails/lints-lints.toml\") > 0) if (l !~ /^#/) print l; print \"\\\"\\\"\\\"\"; print \"\" } /^unwrap_used = \"warn\"/ { print \"unwrap_used = \\\"allow\\\"\"; next } { print }' '$P/Cargo.toml' >'$P/x' && mv '$P/x' '$P/Cargo.toml'"
 bypass "rustflags in .cargo/config.toml" sh -c "mkdir -p '$P/.cargo' && printf '[build]\nrustflags = [\"-Aclippy::unwrap_used\"]\n' >'$P/.cargo/config.toml'"
 bypass "allow(warnings) under cfg_attr(test)" sh -c "printf '#![cfg_attr(test, allow(warnings))]\n' | cat - '$P/src/main.rs' >'$P/x' && mv '$P/x' '$P/src/main.rs'"
 bypass "alias replaces clippy" sh -c "mkdir -p '$P/.cargo' && printf '[alias]\nclippy = \"check\"\n' >'$P/.cargo/config.toml'"
@@ -111,6 +135,13 @@ bypass "generated covers everything" sedi 's|^generated = .*|generated = ["**"]|
 bypass "exception without reason" sedi 's/^exceptions = \[\]/exceptions = ["unwrap_used"]/' "$P/.rust-guardrails/config.toml"
 out="$(cd "$P" && RUSTFLAGS="--cap-lints allow" .rust-guardrails/check.sh fast 2>/dev/null)"
 has "drift: RUSTFLAGS cap-lints" "$out" "RUSTFLAGS allows or caps lints"
+out="$(cd "$P" && CARGO_ALIAS_CLIPPY=check .rust-guardrails/check.sh fast 2>/dev/null)"
+has "drift: CARGO_ALIAS_CLIPPY" "$out" "CARGO_ALIAS_CLIPPY replaces a command"
+(cd "$P" && .rust-guardrails/check.sh fast --root /tmp >/dev/null 2>&1); code "--root cannot be passed through the shim" "$?" 2
+mkdir -p "$P/.cargo" && printf '# never pass -A warnings or --cap-lints here\n[build]\nrustflags = ["-Ctarget-cpu=native"]\n' >"$P/.cargo/config.toml"
+out="$(check_in "$P" fast)"; rc=$?
+code "comments and harmless rustflags in cargo config pass" "$rc" 0 "$out"
+(cd "$P" && git clean -qfd)
 printf '// Note: never use cfg(not(clippy)) or allow(warnings) here.\n' >>"$P/src/main.rs"
 out="$(check_in "$P" fast)"; rc=$?
 code "comments mentioning attributes do not block" "$rc" 0 "$out"
@@ -118,7 +149,7 @@ code "comments mentioning attributes do not block" "$rc" 0 "$out"
 printf '#[cfg_attr(clippy, expect(clippy::pedantic, reason = "legacy module"))]\nfn legacy() {}\n' >>"$P/src/main.rs"
 sedi 's|^exceptions = \[\]|exceptions = ["source:src/main.rs: legacy module reviewed by the team"]|' "$P/.rust-guardrails/config.toml"
 out="$(check_in "$P" fast)"
-hasnt "source exception allows a reviewed attribute" "$out" "attribute switches lints off"
+hasnt "source exception allows a reviewed attribute" "$out" "switches lints off"
 (cd "$P" && git checkout -q -- .)
 out="$(check_in "$P" fast --require-mode audit)"; rc=$?
 code "--require-mode mismatch fails" "$rc" 1
@@ -138,6 +169,9 @@ sedi 's|^generated = .*|generated = ["src/generated_code/**"]|' "$P/.rust-guardr
 out="$(check_in "$P" fast)"
 hasnt "generated path ignored" "$out" "src/generated_code/mod.rs"
 has "generated globs printed" "$out" "generated[1]:"
+printf 'pub fn broken() -> u8 {\n    "x"\n}\n' >>"$P/src/generated_code/mod.rs"
+out="$(check_in "$P" fast)"; rc=$?
+code "compile error in generated code still blocks" "$rc" 1 "$out"
 (cd "$P" && git checkout -q -- . && git clean -qfd)
 mkdir -p "$P/src/handwritten"
 printf 'pub fn h() -> u8 {\n    1\n}\n' >"$P/src/handwritten/mod.rs"
@@ -170,8 +204,7 @@ has "ratchet explains why" "$out" "does not compile"
 # ---------- skipped steps are never ratcheted ----------
 R="$(new_crate skipped)"
 setup_in "$R" --mode audit >/dev/null
-V="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO/Cargo.toml" | head -n 1)"
-GH="${RUST_GUARDRAILS_HOME:-$HOME/.local/share/rust-guardrails}"
+GH="$RUST_GUARDRAILS_HOME"
 BARE="$WORK/bare-home"; mkdir -p "$BARE/bin/.store/rust-guardrails-$V"
 ln -sf "$GH/bin/.store/rust-guardrails-$V/rust-guardrails" "$BARE/bin/.store/rust-guardrails-$V/rust-guardrails"
 NOTOOLS="$WORK/notools"; mkdir -p "$NOTOOLS"
@@ -229,6 +262,11 @@ printf '# requires: itoa >= 9.0\nid: test-off\nlanguage: rust\nseverity: warning
 out="$(check_in "$Q" all)"
 has "builtin rule on when Cargo.lock satisfies requires" "$out" "test-on,src/num.rs,2,"
 hasnt "builtin rule off when the version is too low" "$out" "test-off"
+printf '# requires: itoa\nid: axum-path-syntax\nlanguage: rust\nseverity: warning\nmessage: replaced\nrule:\n  pattern: itoa::Buffer::new()\n' >"$Q/.rust-guardrails/builtin-rules/axum-path-syntax.yml"
+printf '"id": quoted-id\nlanguage: rust\nseverity: warning\nmessage: q\nrule:\n  pattern: itoa::Buffer::new()\n' >"$Q/.rust-guardrails/rules/quoted.yml"
+out="$(check_in "$Q" all)"
+has "a rule with a quoted id runs" "$out" "quoted-id,src/num.rs,2,"
+hasnt "editing a shipped rule's copy does not replace it" "$out" "axum-path-syntax,src/num.rs"
 
 # ---------- project-owned files survive ----------
 B="$(new_crate brown)"
@@ -256,6 +294,28 @@ has "dotted lints form merged" "$(cat "$O/Cargo.toml")" 'lints.clippy.expect_use
 has "dotted form keeps the existing level" "$(cat "$O/Cargo.toml")" 'lints.clippy.unwrap_used = "deny"'
 out="$(check_in "$O" fast)"; rc=$?
 code "dotted-form project passes" "$rc" 0 "$out"
+
+H="$(new_crate hooks)"
+printf '#!/bin/sh\n# \377 not utf-8, mentions lefthook\necho mine\n' >"$H/.git/hooks/pre-commit"; chmod +x "$H/.git/hooks/pre-commit"
+out="$(setup_in "$H")"
+has "a non-UTF-8 hook is foreign" "$out" "existing hand-written hooks"
+has "the foreign hook is untouched" "$(cat "$H/.git/hooks/pre-commit")" "echo mine"
+
+G="$(new_crate gen)"
+mkdir -p "$G/src/proto"
+printf '// This file is @generated by a codegen tool.\npub fn p() -> u8 {\n    Some(1).unwrap()\n}\n' >"$G/src/proto/mod.rs"
+printf 'mod proto;\n' | cat - "$G/src/main.rs" >"$G/x" && mv "$G/x" "$G/src/main.rs"
+out="$(setup_in "$G")"
+has "setup finds @generated directories" "$(cat "$G/.rust-guardrails/config.toml")" 'generated = ["src/proto/**"]'
+has "generated code does not block the mode" "$out" "mode: enforce"
+
+C="$(new_crate cold)"
+setup_in "$C" >/dev/null
+out="$(cd "$C" && RUST_GUARDRAILS_HOME="$WORK/cold-home" .rust-guardrails/install-tools.sh 2>&1)"; rc=$?
+code "install-tools without the binary fails" "$rc" 1 "$out"
+has "install-tools without the binary says how to get it" "$out" "run scripts/setup.sh from the rust-guardrails skill"
+(cd "$C" && RUST_GUARDRAILS_HOME="$WORK/cold-home" .rust-guardrails/install-tools.sh --help >/dev/null 2>&1); code "install-tools --help works without the binary" "$?" 0
+yes_if "cold install-tools downloads nothing" '[ ! -e "$WORK/cold-home" ]'
 
 D="$(new_crate damaged)"
 printf '<!-- rust-guardrails:start -->\nold\n\n## Deploy rules\nNever push on Friday.\n' >"$D/AGENTS.md"

@@ -46,7 +46,7 @@ const fn pin(
 }
 
 /// Install order; versions are at least 7 days old when pinned (supply-chain buffer).
-const TOOLS: [(&str, &str); 6] = [
+pub const TOOLS: [(&str, &str); 6] = [
     ("lefthook", "2.2.2"),
     ("cargo-deny", "0.22.0"),
     ("cargo-machete", "0.10.1"),
@@ -300,22 +300,24 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 /// Copy under a temp name, rename, then point bin/<tool> at it: an interrupted
 /// install never leaves a stub.
 fn place(src: &Path, bin_dir: &Path, tool: &str, version: &str) -> Result<(), String> {
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::os::unix::fs::PermissionsExt as _;
     let dest = bin_dir.join(".store").join(format!("{tool}-{version}"));
     let partial = dest.join(format!(".{tool}.partial"));
     let target = dest.join(tool);
-    let link = bin_dir.join(tool);
-    let tmp_link = bin_dir.join(format!(".{tool}.link"));
     let res = fs::create_dir_all(&dest)
         .and_then(|()| fs::copy(src, &partial))
         .and_then(|_| fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)))
         .and_then(|()| fs::rename(&partial, &target))
-        .and_then(|()| {
-            best_effort(fs::remove_file(&tmp_link));
-            symlink(&target, &tmp_link)
-        })
-        .and_then(|()| fs::rename(&tmp_link, &link));
+        .and_then(|()| link(&target, bin_dir, tool));
     res.map_err(|e| format!("could not install {tool} into {} ({e})", tilde(&dest)))
+}
+
+/// Point bin/<tool> at `target` atomically.
+fn link(target: &Path, bin_dir: &Path, tool: &str) -> std::io::Result<()> {
+    let tmp_link = bin_dir.join(format!(".{tool}.link.{}", std::process::id()));
+    best_effort(fs::remove_file(&tmp_link));
+    std::os::unix::fs::symlink(target, &tmp_link)?;
+    fs::rename(&tmp_link, bin_dir.join(tool))
 }
 
 fn from_release(p: &Pin, work: &Path, bin_dir: &Path, log: &mut dyn Write) -> Result<(), String> {
@@ -385,7 +387,8 @@ fn from_source(tool: &str, version: &str, work: &Path, bin_dir: &Path, log: &mut
 
 fn rustup_components(check_only: bool, log: &mut dyn Write) -> Result<(), String> {
     let path_env = tool_path();
-    let here = std::env::temp_dir();
+    // The project's directory, so its rust-toolchain.toml selects the toolchain checked.
+    let here = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
     if which(&path_env, "rustup").is_none() {
         return if which(&path_env, "cargo").is_some() {
             Ok(())
@@ -446,6 +449,10 @@ pub fn install(check_only: bool, out: &mut dyn Write) -> bool {
     for (tool, version) in TOOLS {
         let installed = bin_dir.join(".store").join(format!("{tool}-{version}")).join(tool);
         let status = if is_executable(&installed) && runs(&installed) {
+            // Repair bin/<tool> if an interrupted install left it missing or pointing elsewhere.
+            if fs::read_link(bin_dir.join(tool)).ok().as_deref() != Some(installed.as_path()) && !check_only {
+                best_effort(link(&installed, &bin_dir, tool));
+            }
             have += 1;
             "installed"
         } else if check_only {

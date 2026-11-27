@@ -163,7 +163,6 @@ struct Filter {
 }
 
 struct Args {
-    root: Option<PathBuf>,
     command: Command,
     filter: Filter,
     require_mode: Option<Mode>,
@@ -182,7 +181,6 @@ fn value_of<'a>(it: &mut impl Iterator<Item = &'a String>, flag: &str, what: &st
 
 fn parse_args(args: &[String]) -> Res<Parsed> {
     let mut a = Args {
-        root: None,
         command: Command::All,
         filter: Filter { limit: 20, ..Filter::default() },
         require_mode: None,
@@ -196,7 +194,6 @@ fn parse_args(args: &[String]) -> Res<Parsed> {
             "findings" => a.command = Command::Findings,
             "ratchet" => a.command = Command::Ratchet,
             "mutants" => a.command = Command::Mutants,
-            "--root" => a.root = Some(PathBuf::from(value_of(&mut it, "--root", "a directory")?)),
             "--base" => a.base = Some(value_of(&mut it, "--base", "a git ref")?.clone()),
             "--lint" => {
                 let v = value_of(&mut it, "--lint", "a value")?;
@@ -272,8 +269,23 @@ pub fn metadata(path_env: &OsString, root: &Path) -> Res<Json> {
     serde_json::from_str(&text).map_err(|e| Fail::new(format!("cargo metadata printed invalid JSON ({e})"), ""))
 }
 
+/// `<target>/rust-guardrails`, plus a per-project subdirectory when the target
+/// directory is shared with other projects (outside the workspace root).
 pub fn target_dir(meta: &Json) -> PathBuf {
-    PathBuf::from(meta.get("target_directory").and_then(Json::as_str).unwrap_or("target")).join("rust-guardrails")
+    let target = PathBuf::from(meta.get("target_directory").and_then(Json::as_str).unwrap_or("target"));
+    let root = PathBuf::from(meta.get("workspace_root").and_then(Json::as_str).unwrap_or_default());
+    let out = target.join("rust-guardrails");
+    if target.starts_with(&root) {
+        return out;
+    }
+    // FNV-1a: a stable short name for the root path.
+    let hash = root
+        .display()
+        .to_string()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    out.join(format!("{name}-{:08x}", hash & 0xffff_ffff))
 }
 
 fn packages(meta: &Json) -> &[Json] {
@@ -300,8 +312,9 @@ fn run(a: &Args) -> Res<u8> {
     if which(&path_env, "cargo").is_none() {
         return Err(Fail::new("cargo not found", "install Rust from https://rustup.rs"));
     }
-    let given = match &a.root {
-        Some(r) => r.clone(),
+    // Set by the project's check.sh shim, so a flag cannot point the gate at another project.
+    let given = match std::env::var_os("RUST_GUARDRAILS_ROOT").filter(|r| !r.is_empty()) {
+        Some(r) => PathBuf::from(r),
         None => std::env::current_dir().map_err(|e| Fail::new(format!("no current directory ({e})"), ""))?,
     };
     let root = fs::canonicalize(&given).unwrap_or(given);
@@ -346,6 +359,7 @@ fn run(a: &Args) -> Res<u8> {
         return Err(Fail::new(format!("ratchet only applies in audit mode (mode is {})", cfg.mode.as_str()), ""));
     }
 
+    crate::util::remove_stale(&out_dir, ".run.");
     let run_dir = TempDir::new_in(&out_dir, ".run.")
         .map_err(|e| Fail::new(format!("cannot create a run directory in {} ({e})", tilde(&out_dir)), ""))?;
     let logs = run_dir.0.join("logs");
@@ -386,6 +400,14 @@ fn run(a: &Args) -> Res<u8> {
         ctx.step_deny();
         ctx.step_machete();
         rule_ids = ctx.step_astgrep();
+    }
+    if ctx.cfg.mode == Mode::Enforce {
+        // A skipped step measured nothing; in enforce mode that must not pass.
+        let unmeasured: Vec<(String, String)> =
+            ctx.steps.iter().filter(|s| s.unmeasured()).map(|s| (s.step.clone(), s.note.clone())).collect();
+        for (step, note) in unmeasured {
+            ctx.add(&step, "guardrails_setup", "", 0, &format!("{step} did not run: {note}"), Kind::Hard);
+        }
     }
     ctx.finalize();
     ctx.publish(run_cmd.as_str())?;
@@ -501,8 +523,10 @@ impl Ctx {
         let text = fs::read_to_string(&json_log).unwrap_or_default();
         let mut seen = BTreeSet::new();
         let mut compile_error = false;
+        let mut unreadable = 0_usize;
         for line in text.lines() {
             let Ok(v) = serde_json::from_str::<Json>(line) else {
+                unreadable += usize::from(!line.trim().is_empty());
                 continue;
             };
             if str_of(&v, "reason") != "compiler-message" {
@@ -524,11 +548,17 @@ impl Ctx {
             let file = self.rel(str_of(span, "file_name"));
             let line_no = span.get("line_start").and_then(Json::as_u64).unwrap_or(0);
             let message = str_of(m, "message").lines().next().unwrap_or_default().to_owned();
-            if self.is_generated(&file) || !seen.insert((lint.to_owned(), file.clone(), line_no, message.clone())) {
+            // Generated code is exempt from lints, never from compile errors.
+            let skip = level != "error" && self.is_generated(&file);
+            if skip || !seen.insert((lint.to_owned(), file.clone(), line_no, message.clone())) {
                 continue;
             }
             let kind = if level == "error" { Kind::Hard } else { Kind::Normal };
             self.add("clippy", lint, &file, line_no, &message, kind);
+        }
+        if unreadable > 0 {
+            let note = format!("{unreadable} lines of clippy output are not JSON; see {}", tilde(&json_log));
+            self.add("clippy", "guardrails_internal", "", 0, &note, Kind::Hard);
         }
         if rc != 0 && !compile_error {
             let note = format!("cargo clippy failed: {}", tail_note(&log, 4));
@@ -558,7 +588,7 @@ impl Ctx {
                     _ => self.drift(CFG, &format!("exception {ex} must be source:<file>: reason"), 0),
                 }
             } else if let Some((lint, reason)) = ex.split_once(':') {
-                if reason.trim().is_empty() {
+                if reason.trim().is_empty() || lint.trim().is_empty() {
                     self.drift(CFG, &format!("exception {ex} has no reason"), 0);
                 } else {
                     excepted_lints.insert(lint.trim().to_owned());
@@ -592,18 +622,18 @@ impl Ctx {
                 continue;
             };
             let declared = lints::declared(&doc, prefix);
-            for lint in &required {
+            for (sec, lint) in &required {
                 if excepted_lints.contains(lint) {
                     continue;
                 }
-                match declared.get(lint).map(|(l, _)| l.as_str()) {
+                match declared.get(&((*sec).to_owned(), lint.clone())).map(|(l, _)| l.as_str()) {
                     Some("warn" | "deny" | "forbid") => {}
-                    None => self.drift(&file, &format!("{lint} missing from [{prefix}]"), 0),
+                    None => self.drift(&file, &format!("{lint} missing from [{prefix}.{sec}]"), 0),
                     Some(level) => {
                         self.drift(
                             &file,
                             &format!(
-                                "{lint} set to {level} in [{prefix}]; keep warn, or add an exception with a reason"
+                                "{lint} set to {level} in [{prefix}.{sec}]; keep warn, or add an exception with a reason"
                             ),
                             0,
                         );
@@ -611,7 +641,7 @@ impl Ctx {
                 }
             }
             for group in lints::LINT_GROUPS {
-                if declared.get(group).is_some_and(|(l, _)| l == "allow") {
+                if declared.iter().any(|((_, n), (l, _))| n == group && l == "allow") {
                     self.drift(
                         &file,
                         &format!("lint group {group} set to allow in [{prefix}] silences the shipped lints"),
@@ -620,7 +650,7 @@ impl Ctx {
                 }
             }
             // A positive-priority allow on any lint overrides the warn levels above it.
-            for (name, (level, prio)) in &declared {
+            for ((_, name), (level, prio)) in &declared {
                 if level == "allow" && *prio > 0 {
                     self.drift(
                         &file,
@@ -648,12 +678,16 @@ impl Ctx {
         }
 
         // Source attributes that switch lints off.
+        let shipped = lints::required_names();
         for src in self.rust_files() {
             let path = self.root.join(&src);
+            if !path.is_file() {
+                continue;
+            }
             if self.is_generated(&src) {
                 let head: String =
                     fs::read_to_string(&path).unwrap_or_default().lines().take(10).collect::<Vec<_>>().join("\n");
-                if !head.to_lowercase().contains("generated") {
+                if !head.contains("@generated") {
                     self.drift(
                         CFG,
                         &format!("generated glob matches {src}, which has no @generated header; narrow the glob"),
@@ -666,35 +700,37 @@ impl Ctx {
                 continue;
             }
             let Ok(text) = fs::read_to_string(&path) else {
+                self.drift(&src, "cannot read this source file, so it was not scanned", 0);
                 continue;
             };
-            match scan::offending_lines(&text) {
+            let hint = format!("if it is legitimate, add exception source:{src}: reason");
+            match scan::offending_lines(&text, &shipped) {
                 Ok(lines) => {
                     for l in lines {
                         let msg = format!(
-                            "attribute switches lints off for clippy (lint groups, allow_attributes or cfg(clippy)); if it is legitimate, add exception source:{src}: reason"
+                            "switches lints off for clippy (lint group, allow_attributes, module-wide allow/expect of a shipped lint, or cfg on clippy); {hint}"
                         );
                         self.drift(&src, &msg, u64::try_from(l).unwrap_or(0));
                     }
                 }
-                Err(e) => self.add(
-                    "drift",
-                    "guardrails_scan",
+                // Non-.rs inputs (include_str! data, templates) are scanned only when they are Rust.
+                Err(_) if !src.ends_with(".rs") => {}
+                Err(e) => self.drift(&src, &format!("does not tokenize, so it was not scanned ({e}); {hint}"), 0),
+            }
+            for l in scan::ast_grep_ignores(&text) {
+                self.drift(
                     &src,
-                    0,
-                    &format!("could not tokenize, not scanned: {e}"),
-                    Kind::Advisory,
-                ),
+                    &format!("ast-grep-ignore hides ast-grep findings; {hint}"),
+                    u64::try_from(l).unwrap_or(0),
+                );
             }
         }
 
-        // rustflags that allow or cap lints, in env and every cargo config cargo reads here.
+        // Cargo settings that allow or cap lints, or replace the commands the gate runs.
         for (k, v) in std::env::vars_os() {
             let (k, v) = (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned());
-            let flags_var = matches!(k.as_str(), "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS")
-                || (k.starts_with("CARGO_TARGET_") && k.ends_with("_RUSTFLAGS"));
-            if flags_var && ["-A", "--allow", "--cap-lints"].iter().any(|f| v.contains(f)) {
-                self.drift(&format!("env {k}"), &format!("{k} allows or caps lints: {v}"), 0);
+            if let Some(issue) = env_issue(&k, &v) {
+                self.drift(&format!("env {k}"), &issue, 0);
             }
         }
         for cfgf in cargo_configs(&self.root) {
@@ -702,44 +738,66 @@ impl Ctx {
                 continue;
             };
             let file = self.rel(&cfgf.display().to_string());
-            for (i, line) in text.lines().enumerate() {
-                if allows_lints(line) {
-                    self.drift(&file, "rustflags allow or cap lints", u64::try_from(i + 1).unwrap_or(0));
-                }
+            for issue in cargo_config_issues(&text) {
+                self.drift(&file, &issue, 0);
             }
-            // An alias can replace a third-party subcommand such as clippy.
-            if let Ok(doc) = text.parse::<DocumentMut>()
-                && let Some(aliases) = doc.get("alias").and_then(toml_edit::Item::as_table_like)
-            {
-                for (name, _) in aliases.iter() {
-                    if ["clippy", "fmt", "test", "nextest", "deny", "machete", "mutants"].contains(&name) {
-                        self.drift(&file, &format!("alias {name} replaces a command the gate runs"), 0);
+        }
+
+        // clippy.toml settings that loosen shipped lints, in every file clippy reads.
+        for conf in self.clippy_confs() {
+            let file = self.rel(&conf.display().to_string());
+            let text = fs::read_to_string(&conf).unwrap_or_default();
+            match text.parse::<DocumentMut>() {
+                Ok(doc) => {
+                    for (key, _) in doc.iter() {
+                        if LOOSENING_CLIPPY_KEYS.contains(&key) && !excepted_lints.contains(key) {
+                            let msg =
+                                format!("{key} loosens a shipped lint; remove it, or add exception {key}: reason");
+                            self.drift(&file, &msg, 0);
+                        }
                     }
                 }
+                Err(e) => self.drift(&file, &format!("cannot parse ({e}), so the gate cannot check it"), 0),
             }
+        }
+
+        // In enforce mode a required input must exist.
+        if self.cfg.mode == Mode::Enforce && !self.root.join("deny.toml").is_file() {
+            self.drift("deny.toml", "missing: cargo-deny cannot run; restore it (setup.sh writes the template)", 0);
         }
         self.pass_or_fail("drift", false, "");
     }
 
-    /// Tracked and untracked (not ignored) .rs files, relative to the root.
-    fn rust_files(&self) -> Vec<String> {
-        let git = output(cmd(&self.path_env, &self.root, "git").args([
-            "-c",
-            "core.quotePath=false",
-            "ls-files",
-            "-z",
-            "-co",
-            "--exclude-standard",
-            "--",
-            "*.rs",
-        ]));
-        if let Some(list) = git.filter(|_| self.in_git()) {
-            return list.split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    /// The clippy.toml each member reads (the first found from its directory up),
+    /// plus the one in `CLIPPY_CONF_DIR`.
+    fn clippy_confs(&self) -> Vec<PathBuf> {
+        let mut out = BTreeSet::new();
+        let mut dirs: Vec<PathBuf> = packages(&self.meta)
+            .iter()
+            .filter_map(|p| Path::new(str_of(p, "manifest_path")).parent().map(Path::to_path_buf))
+            .collect();
+        dirs.push(self.root.clone());
+        for d in dirs {
+            let found =
+                d.ancestors().flat_map(|a| [a.join("clippy.toml"), a.join(".clippy.toml")]).find(|p| p.is_file());
+            out.extend(found);
         }
-        let mut out = Vec::new();
-        walk_rs(&self.root, &self.root, &mut out);
-        out.sort();
-        out
+        if let Some(dir) = std::env::var_os("CLIPPY_CONF_DIR") {
+            let dir = PathBuf::from(dir);
+            out.extend([dir.join("clippy.toml"), dir.join(".clippy.toml")].into_iter().find(|p| p.is_file()));
+        }
+        out.into_iter().collect()
+    }
+
+    /// Every source file cargo compiled (from dep-info, so `#[path]`, `include!` and
+    /// gitignored files count) plus tracked and untracked .rs files.
+    fn rust_files(&self) -> Vec<String> {
+        let target = PathBuf::from(str_of(&self.meta, "target_directory"));
+        let mut files: BTreeSet<String> = source_files(&self.path_env, &self.root, &target).into_iter().collect();
+        for dep in dep_info_sources(&target, &self.root) {
+            files.insert(dep);
+        }
+        files.into_iter().collect()
     }
 
     fn in_git(&self) -> bool {
@@ -926,9 +984,14 @@ impl Ctx {
         }
         let lock = read_doc(&self.root.join("Cargo.lock"));
         let mut ids = Vec::new();
+        let mut files = 0_usize;
+        let mut copy_failed = Vec::new();
         let mut copy = |name: String, text: &str| {
-            if fs::write(rules.join(name), text).is_ok() {
-                ids.extend(text.lines().find_map(|l| l.strip_prefix("id:")).map(|s| s.trim().to_owned()));
+            if fs::write(rules.join(&name), text).is_ok() {
+                files += 1;
+                ids.extend(rule_ids(text));
+            } else {
+                copy_failed.push(name);
             }
         };
         if let Ok(dir) = fs::read_dir(self.gr.join("rules")) {
@@ -941,16 +1004,19 @@ impl Ctx {
                 }
             }
         }
-        // The project's copy wins, so a test or a newer rule can replace a shipped one.
+        // The compiled-in copy wins: editing the project's copy cannot turn a shipped
+        // rule off. Other files there are extra version-gated rules.
         let mut builtin: BTreeMap<String, String> =
             BUILTIN_RULES.iter().map(|(n, t)| ((*n).to_owned(), (*t).to_owned())).collect();
         if let Ok(dir) = fs::read_dir(self.gr.join("builtin-rules")) {
             for e in dir.filter_map(Result::ok) {
                 let p = e.path();
-                if p.extension().is_some_and(|x| x == "yml")
+                let name = e.file_name().to_string_lossy().into_owned();
+                if p.extension().is_some_and(|x| x == "yml" || x == "yaml")
+                    && !builtin.contains_key(&name)
                     && let Ok(text) = fs::read_to_string(&p)
                 {
-                    builtin.insert(e.file_name().to_string_lossy().into_owned(), text);
+                    builtin.insert(name, text);
                 }
             }
         }
@@ -959,7 +1025,17 @@ impl Ctx {
                 copy(format!("builtin-{name}"), &text);
             }
         }
-        let n = ids.len();
+        for name in copy_failed {
+            self.add(
+                "ast-grep",
+                "guardrails_setup",
+                ".rust-guardrails/rules",
+                0,
+                &format!("cannot stage rule {name}"),
+                Kind::Hard,
+            );
+        }
+        let n = files;
         if n == 0 {
             self.step(
                 "ast-grep",
@@ -1159,7 +1235,7 @@ impl Ctx {
         // A skipped step measured nothing: never enforce it, never switch to enforce.
         let skipped: Vec<String> = self.steps.iter().filter(|s| s.unmeasured()).map(|s| s.step.clone()).collect();
         let is_skipped = |s: &str| skipped.iter().any(|x| x == s);
-        let mut candidates = lints::required();
+        let mut candidates = lints::required_names();
         candidates.push("rustfmt".to_owned());
         if !is_skipped("deny") {
             candidates.push("deny".to_owned());
@@ -1215,16 +1291,15 @@ fn read_doc(path: &Path) -> Option<DocumentMut> {
     fs::read_to_string(path).ok()?.parse().ok()
 }
 
-fn walk_rs(root: &Path, dir: &Path, out: &mut Vec<String>) {
+fn walk_rs(root: &Path, dir: &Path, target: &Path, out: &mut Vec<String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for e in entries.filter_map(Result::ok) {
         let p = e.path();
-        let name = e.file_name();
         if p.is_dir() {
-            if name != "target" && !name.to_string_lossy().starts_with('.') {
-                walk_rs(root, &p, out);
+            if e.file_name() != ".git" && e.file_name() != "target" && p != target {
+                walk_rs(root, &p, target, out);
             }
         } else if p.extension().is_some_and(|x| x == "rs")
             && let Ok(r) = p.strip_prefix(root)
@@ -1232,6 +1307,66 @@ fn walk_rs(root: &Path, dir: &Path, out: &mut Vec<String>) {
             out.push(r.display().to_string());
         }
     }
+}
+
+/// Tracked and untracked (not ignored) .rs files, or every .rs file outside a git repo.
+pub fn source_files(path_env: &OsString, root: &Path, target: &Path) -> Vec<String> {
+    let in_git = crate::util::succeeds(cmd(path_env, root, "git").args(["rev-parse", "--git-dir"]));
+    let git = output(cmd(path_env, root, "git").args([
+        "-c",
+        "core.quotePath=false",
+        "ls-files",
+        "-z",
+        "-co",
+        "--exclude-standard",
+        "--",
+        "*.rs",
+    ]));
+    if let Some(list) = git.filter(|_| in_git) {
+        return list.split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    }
+    let mut out = Vec::new();
+    walk_rs(root, root, target, &mut out);
+    out.sort();
+    out
+}
+
+/// Project files listed in the dep-info (`.d`) files the last cargo check wrote:
+/// `debug/deps/*.d` and, since cargo's newer build-dir layout,
+/// `debug/build/<pkg>/<hash>/out/*.d`. Relative paths are relative to the root.
+fn dep_info_sources(target: &Path, root: &Path) -> Vec<String> {
+    let debug = target.join("debug");
+    let mut d_files: Vec<PathBuf> = list(&debug.join("deps"));
+    for pkg in list(&debug.join("build")) {
+        for hash in list(&pkg) {
+            d_files.extend(list(&hash.join("out")));
+        }
+    }
+    let mut out = BTreeSet::new();
+    for p in d_files.iter().filter(|p| p.extension().is_some_and(|x| x == "d")) {
+        let Ok(text) = fs::read_to_string(p) else { continue };
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            // `out: dep dep`; spaces inside a path are escaped as `\ `.
+            let Some((_, deps)) = line.split_once(": ") else { continue };
+            let deps = deps.replace("\\ ", "\u{0}");
+            for dep in deps.split(' ').filter(|d| !d.is_empty()) {
+                let dep = PathBuf::from(dep.replace('\u{0}', " "));
+                let abs = if dep.is_absolute() { dep } else { root.join(dep) };
+                let data = abs.extension().is_some_and(|x| x == "toml" || x == "lock");
+                if data || abs.starts_with(target) || !abs.is_file() {
+                    continue;
+                }
+                if let Ok(rel) = abs.strip_prefix(root) {
+                    out.insert(rel.display().to_string());
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn list(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir).map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default()
 }
 
 /// `.cargo/config[.toml]` in the root and every parent, plus `$CARGO_HOME`.
@@ -1247,11 +1382,114 @@ fn cargo_configs(root: &Path) -> Vec<PathBuf> {
     dirs.iter().flat_map(|d| [d.join("config.toml"), d.join("config")]).filter(|p| p.is_file()).collect()
 }
 
-/// A config line passing `-A`, `--allow` or `--cap-lints` as a flag.
-fn allows_lints(line: &str) -> bool {
-    ["-A", "--allow", "--cap-lints"].iter().any(|flag| {
-        line.match_indices(flag).any(|(i, _)| i == 0 || matches!(line.as_bytes()[i - 1], b'"' | b'\'' | b' '))
-    })
+/// clippy.toml keys that raise thresholds or allow-lists of shipped lints.
+const LOOSENING_CLIPPY_KEYS: [&str; 4] =
+    ["max-fn-params-bools", "max-struct-bools", "future-size-threshold", "allowed-wildcard-imports"];
+
+/// Commands the gate runs through cargo; an alias with these names replaces them.
+const GATE_COMMANDS: [&str; 7] = ["clippy", "fmt", "test", "nextest", "deny", "machete", "mutants"];
+
+/// A rustc argument that allows or caps lints, or reads more arguments from a file.
+fn bad_flag(arg: &str) -> bool {
+    arg.starts_with("-A")
+        || arg == "--allow"
+        || arg.starts_with("--allow=")
+        || arg.starts_with("--cap-lints")
+        || arg.starts_with('@')
+        || arg.starts_with("-Zcrate-attr")
+}
+
+/// A compiler wrapper the gate trusts (build caches).
+fn trusted_wrapper(v: &str) -> bool {
+    v.is_empty() || Path::new(v).file_name().is_some_and(|n| n == "sccache")
+}
+
+fn env_issue(k: &str, v: &str) -> Option<String> {
+    let flags = matches!(k, "RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS")
+        || (k.starts_with("CARGO_TARGET_") && k.ends_with("_RUSTFLAGS"));
+    if flags && v.split_whitespace().any(bad_flag) {
+        return Some(format!("{k} allows or caps lints: {v}"));
+    }
+    if k == "CARGO_ENCODED_RUSTFLAGS" && v.split('\u{1f}').any(bad_flag) {
+        return Some(format!("{k} allows or caps lints"));
+    }
+    let wrapper = matches!(
+        k,
+        "RUSTC_WRAPPER"
+            | "RUSTC_WORKSPACE_WRAPPER"
+            | "CARGO_BUILD_RUSTC_WRAPPER"
+            | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
+    );
+    if (wrapper && !trusted_wrapper(v)) || (matches!(k, "RUSTC" | "CARGO_BUILD_RUSTC") && !v.is_empty()) {
+        return Some(format!("{k} replaces or wraps the compiler the gate runs: {v}"));
+    }
+    let alias = k.strip_prefix("CARGO_ALIAS_").map(|a| a.to_lowercase().replace('_', "-"));
+    if alias.is_some_and(|a| GATE_COMMANDS.contains(&a.as_str())) {
+        return Some(format!("{k} replaces a command the gate runs"));
+    }
+    None
+}
+
+fn strings_of(item: &toml_edit::Item) -> Vec<String> {
+    if let Some(s) = item.as_str() {
+        return s.split_whitespace().map(str::to_owned).collect();
+    }
+    item.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+fn collect_rustflags(item: &toml_edit::Item, out: &mut Vec<String>) {
+    let Some(t) = item.as_table_like() else { return };
+    for (k, v) in t.iter() {
+        if k == "rustflags" {
+            out.extend(strings_of(v));
+        } else {
+            collect_rustflags(v, out);
+        }
+    }
+}
+
+/// Problems in one cargo config file, read as TOML (so escapes and comments do not matter).
+fn cargo_config_issues(text: &str) -> Vec<String> {
+    let doc: DocumentMut = match text.parse() {
+        Ok(d) => d,
+        Err(e) => return vec![format!("cannot parse ({e}), so the gate cannot check it")],
+    };
+    let mut issues = Vec::new();
+    let mut flags = Vec::new();
+    collect_rustflags(doc.as_item(), &mut flags);
+    if flags.iter().any(|f| bad_flag(f)) {
+        issues.push("rustflags allow or cap lints (or read flags from an @file)".to_owned());
+    }
+    if doc.get("include").is_some() {
+        issues.push("include loads cargo config the gate does not check; inline it".to_owned());
+    }
+    if let Some(build) = doc.get("build") {
+        for key in ["rustc-wrapper", "rustc-workspace-wrapper"] {
+            if let Some(v) = build.get(key).and_then(toml_edit::Item::as_str)
+                && !trusted_wrapper(v)
+            {
+                issues.push(format!("build.{key} wraps the compiler the gate runs: {v}"));
+            }
+        }
+        if build.get("rustc").is_some() {
+            issues.push("build.rustc replaces the compiler the gate runs".to_owned());
+        }
+    }
+    if let Some(env) = doc.get("env").and_then(toml_edit::Item::as_table_like) {
+        for (k, _) in env.iter() {
+            if k.contains("RUSTFLAGS") || k.starts_with("RUSTC") || k.starts_with("CLIPPY_") {
+                issues.push(format!("[env] {k} changes how the gate's compiler runs"));
+            }
+        }
+    }
+    if let Some(aliases) = doc.get("alias").and_then(toml_edit::Item::as_table_like) {
+        for (name, _) in aliases.iter() {
+            if GATE_COMMANDS.contains(&name) {
+                issues.push(format!("alias {name} replaces a command the gate runs"));
+            }
+        }
+    }
+    issues
 }
 
 /// "1.80.1" below 1.81 -> true. Unparsable versions are not below.
@@ -1261,6 +1499,15 @@ fn version_below(v: &str, major: u64, minor: u64) -> bool {
         (Some(a), Some(b)) => (a, b) < (major, minor),
         _ => false,
     }
+}
+
+/// Top-level `id:` values of every document in a rule file.
+fn rule_ids(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| ["id:", "\"id\":", "'id':"].iter().find_map(|k| l.strip_prefix(k)))
+        .map(|v| v.trim().trim_matches(['"', '\'']).to_owned())
+        .filter(|v| !v.is_empty())
+        .collect()
 }
 
 /// `# requires: crate [>= x.y]` holds for Cargo.lock (no line: always).
@@ -1376,16 +1623,38 @@ fn report(all: &[Finding], steps: &[Step], source: &str, filter: &Filter, cfg: &
 
 #[cfg(test)]
 mod tests {
-    use super::{allows_lints, requirement_holds, version_below};
+    use super::{cargo_config_issues, env_issue, requirement_holds, version_below};
     use toml_edit::DocumentMut;
 
     #[test]
-    fn rustflags_detection_needs_a_flag_boundary() {
-        assert!(allows_lints("rustflags = [\"-Aclippy::unwrap_used\"]"));
-        assert!(allows_lints("rustflags = \"-C debuginfo=0 -Aclippy::unwrap_used\""));
-        assert!(allows_lints("rustflags = ['--cap-lints', 'allow']"));
-        assert!(!allows_lints("rustflags = [\"-Ctarget-cpu=native\"]"));
-        assert!(!allows_lints("name = \"x-Ay\""));
+    fn cargo_config_is_read_as_toml() {
+        let bad = [
+            "[build]\nrustflags = [\"-Aclippy::unwrap_used\"]\n",
+            "[build]\nrustflags = \"-C debuginfo=0 -Aclippy::unwrap_used\"\n",
+            "[build]\nrustflags = [\"\\u002dAclippy::unwrap_used\"]\n",
+            "[target.x86_64-unknown-linux-gnu]\nrustflags = [\"--cap-lints=allow\"]\n",
+            "[build]\nrustflags = [\"@.cargo/flags\"]\n",
+            "[build]\nrustc-wrapper = \".cargo/w.sh\"\n",
+            "include = [{ path = \"more.toml\" }]\n",
+            "[env]\nCLIPPY_CONF_DIR = { value = \".cargo\", relative = true, force = true }\n",
+            "[alias]\nclippy = \"check\"\n",
+            "not toml [",
+        ];
+        for b in bad {
+            assert!(!cargo_config_issues(b).is_empty(), "{b}");
+        }
+        let fine = "# never pass -A warnings or --cap-lints here\n[build]\nrustflags = [\"-Ctarget-cpu=native\"]\nrustc-wrapper = \"sccache\"\n";
+        assert!(cargo_config_issues(fine).is_empty());
+    }
+
+    #[test]
+    fn env_checks() {
+        assert!(env_issue("RUSTFLAGS", "--cap-lints allow").is_some());
+        assert!(env_issue("CARGO_ENCODED_RUSTFLAGS", "-C\u{1f}opt-level=1\u{1f}-Awarnings").is_some());
+        assert!(env_issue("CARGO_ALIAS_CLIPPY", "check").is_some());
+        assert!(env_issue("RUSTC_WRAPPER", "/tmp/w.sh").is_some());
+        assert!(env_issue("RUSTC_WRAPPER", "/usr/bin/sccache").is_none());
+        assert!(env_issue("RUSTFLAGS", "-Ctarget-cpu=native").is_none());
     }
 
     #[test]

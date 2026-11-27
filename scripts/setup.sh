@@ -12,7 +12,12 @@ command -v cargo >/dev/null 2>&1 || { echo "error: cargo not found"; echo "help:
 SUM="$(cd "$SKILL" && cat Cargo.toml Cargo.lock $(find src templates -type f | LC_ALL=C sort) | cksum)"
 if [ ! -x "$D/rust-guardrails" ] || [ "$(cat "$D/source.cksum" 2>/dev/null)" != "$SUM" ]; then
   echo "rust-guardrails: building rust-guardrails $V (once per version)" >&2
-  if ! cargo build --release --locked --quiet --manifest-path "$SKILL/Cargo.toml" --target-dir "$H/build" >&2; then
+  # Build from the skill directory, not the project: the project's .cargo/config
+  # and build environment (target, flags, wrappers) must not shape the gate.
+  rm -f "$H/build/release/rust-guardrails"
+  if ! (cd "$SKILL" && unset CARGO_BUILD_TARGET CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR RUSTFLAGS \
+    CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER &&
+    cargo build --release --locked --quiet --target-dir "$H/build") >&2; then
     echo "error: could not build rust-guardrails $V"
     echo "help: see the cargo output above"
     exit 1

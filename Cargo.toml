@@ -2,7 +2,7 @@
 name = "rust-guardrails"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 description = "Quality gates for agent-written Rust: curated lints, drift checks, cargo-deny, machete, ast-grep, TOON output"
 include = ["src/**", "templates/**", "LICENSE", "README.md"]

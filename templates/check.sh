@@ -7,4 +7,4 @@ if [ ! -x "$B" ]; then
   echo "help: run .rust-guardrails/install-tools.sh"
   exit 1
 fi
-exec "$B" check --root "$(cd "$(dirname "$0")/.." && pwd)" "$@"
+RUST_GUARDRAILS_ROOT="$(cd "$(dirname "$0")/.." && pwd)" exec "$B" check "$@"

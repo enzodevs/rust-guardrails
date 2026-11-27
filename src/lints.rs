@@ -44,9 +44,15 @@ pub fn shipped() -> Vec<(&'static str, String, Item)> {
     out
 }
 
-/// Lints that must stay at warn or above (the template's `allow` entries are not).
-pub fn required() -> Vec<String> {
-    shipped().into_iter().filter(|(_, _, v)| level(v).as_deref() != Some("allow")).map(|(_, n, _)| n).collect()
+/// (section, lint) pairs that must stay at warn or above in that section (the
+/// template's `allow` entries are not required).
+pub fn required() -> Vec<(&'static str, String)> {
+    shipped().into_iter().filter(|(_, _, v)| level(v).as_deref() != Some("allow")).map(|(s, n, _)| (s, n)).collect()
+}
+
+/// Lint names of `required()`, as tools report them.
+pub fn required_names() -> Vec<String> {
+    required().into_iter().map(|(_, n)| n).collect()
 }
 
 pub fn level(item: &Item) -> Option<String> {
@@ -70,8 +76,9 @@ pub fn inherits_workspace(doc: &DocumentMut) -> bool {
     doc.get("lints").and_then(|l| l.get("workspace")).and_then(Item::as_bool) == Some(true)
 }
 
-/// name -> (level, priority) for every entry in `[<prefix>.rust]` and `[<prefix>.clippy]`.
-pub fn declared(doc: &DocumentMut, prefix: &str) -> BTreeMap<String, (String, i64)> {
+/// (section, name) -> (level, priority) for every entry in `[<prefix>.rust]` and
+/// `[<prefix>.clippy]`. Keyed by section: `unwrap_used` in `[lints.rust]` is not the clippy lint.
+pub fn declared(doc: &DocumentMut, prefix: &str) -> BTreeMap<(String, String), (String, i64)> {
     let mut out = BTreeMap::new();
     let Some(lints) = table_at(doc, prefix) else {
         return out;
@@ -79,11 +86,26 @@ pub fn declared(doc: &DocumentMut, prefix: &str) -> BTreeMap<String, (String, i6
     for sec in SECTIONS {
         if let Some(t) = lints.get(sec).and_then(Item::as_table_like) {
             for (k, v) in t.iter() {
-                out.insert(k.to_owned(), (level(v).unwrap_or_default(), priority(v)));
+                // Cargo accepts `unwrap-used` for `unwrap_used`; the weakest entry wins.
+                let key = (sec.to_owned(), k.replace('-', "_"));
+                let entry = (level(v).unwrap_or_default(), priority(v));
+                let weaker = out.get(&key).is_none_or(|(l, _): &(String, i64)| rank(&entry.0) < rank(l));
+                if weaker {
+                    out.insert(key, entry);
+                }
             }
         }
     }
     out
+}
+
+fn rank(level: &str) -> u8 {
+    match level {
+        "warn" => 1,
+        "deny" => 2,
+        "forbid" => 3,
+        _ => 0,
+    }
 }
 
 /// The template with headers `[<prefix>.rust]`/`[<prefix>.clippy]`, for pasting by hand.
@@ -133,6 +155,7 @@ fn child<'a>(parent: &'a mut dyn TableLike, key: &str, dotted: bool, inline: boo
     parent.get_mut(key).and_then(Item::as_table_like_mut)
 }
 
+/// (dotted, inline) form of a table item.
 fn form(item: &Item) -> (bool, bool) {
     match item {
         Item::Table(t) => (t.is_dotted(), false),
@@ -141,34 +164,45 @@ fn form(item: &Item) -> (bool, bool) {
     }
 }
 
+/// Every existing table on the path to `prefix` is a `[header]` table, so a
+/// text block with `[prefix.rust]` headers can be appended.
+fn plain_path(doc: &DocumentMut, prefix: &str) -> bool {
+    let mut item = doc.as_item();
+    for k in prefix.split('.') {
+        match item.get(k) {
+            None => return true,
+            Some(next) if form(next) == (false, false) && next.is_table() => item = next,
+            Some(_) => return false,
+        }
+    }
+    true
+}
+
 /// Add every missing shipped lint under `prefix`, leaving existing entries as
-/// they are (drift reports lowered ones). Returns the new text, or None when the
-/// lints there are not a table this code can edit.
+/// they are (drift reports lowered ones). New tables take the form of their
+/// parent. Returns the new text, or None when the lints there are not a table.
 pub fn merge(text: &str, prefix: &str) -> Option<String> {
-    let mut doc: DocumentMut = text.parse().ok()?;
-    if table_at(&doc, prefix).is_none() {
-        let mut out = text.to_owned();
+    let lf = text.replace("\r\n", "\n");
+    let mut doc: DocumentMut = lf.parse().ok()?;
+    if table_at(&doc, prefix).is_none() && plain_path(&doc, prefix) {
+        let mut out = lf;
         if !out.ends_with('\n') && !out.is_empty() {
             out.push('\n');
         }
         out.push_str(&append_block(prefix));
-        return Some(out);
+        return Some(crate::util::same_line_endings(text, &out));
     }
     let mut cur: &mut dyn TableLike = doc.as_table_mut();
+    let mut parent_form = (false, false);
     for k in prefix.split('.') {
-        let item = cur.get_mut(k)?;
-        cur = item.as_table_like_mut()?;
+        let f = cur.get(k).map_or(parent_form, form);
+        cur = child(cur, k, f.0, f.1)?;
+        parent_form = f;
     }
     let lints = cur;
     for (sec, name, item) in shipped() {
-        let (dotted, inline) = lints.get(sec).map_or_else(
-            || {
-                // A new section takes the form of its siblings.
-                let sibling = SECTIONS.iter().find_map(|s| lints.get(s)).map(form);
-                sibling.unwrap_or((false, false))
-            },
-            form,
-        );
+        let sibling = SECTIONS.iter().find_map(|s| lints.get(s)).map(form);
+        let (dotted, inline) = lints.get(sec).map_or_else(|| sibling.unwrap_or(parent_form), form);
         let section = child(lints, sec, dotted, inline)?;
         if section.contains_key(&name) {
             continue;
@@ -179,7 +213,7 @@ pub fn merge(text: &str, prefix: &str) -> Option<String> {
         }
         section.insert(&name, value);
     }
-    Some(doc.to_string())
+    Some(crate::util::same_line_endings(text, &doc.to_string()))
 }
 
 #[cfg(test)]
@@ -195,8 +229,8 @@ mod tests {
     fn template_parses_and_allow_entries_are_not_required() {
         assert!(shipped().len() > 40);
         let req = required();
-        assert!(req.contains(&"unwrap_used".to_owned()));
-        assert!(!req.contains(&"elided_lifetimes_in_paths".to_owned()));
+        assert!(req.contains(&("clippy", "unwrap_used".to_owned())));
+        assert!(!req.iter().any(|(_, n)| n == "elided_lifetimes_in_paths"));
     }
 
     #[test]
@@ -209,7 +243,8 @@ mod tests {
         ];
         for f in forms {
             let d = declared(&doc(f), "lints");
-            assert_eq!(d.get("unwrap_used").map(|v| v.0.as_str()), Some("allow"), "{f}");
+            let key = ("clippy".to_owned(), "unwrap_used".to_owned());
+            assert_eq!(d.get(&key).map(|v| v.0.as_str()), Some("allow"), "{f}");
         }
     }
 
@@ -229,8 +264,8 @@ mod tests {
 
     fn complete(text: &str, prefix: &str) {
         let d = declared(&doc(text), prefix);
-        for lint in required() {
-            assert!(d.contains_key(&lint), "{lint} missing after merge:\n{text}");
+        for (sec, lint) in required() {
+            assert!(d.contains_key(&(sec.to_owned(), lint.clone())), "{lint} missing after merge:\n{text}");
         }
     }
 
@@ -254,9 +289,35 @@ mod tests {
             let merged = merge(f, "lints").unwrap();
             complete(&merged, "lints");
             let d = declared(&doc(&merged), "lints");
-            assert_eq!(d["unwrap_used"].0, "deny", "{merged}");
+            assert_eq!(d[&("clippy".to_owned(), "unwrap_used".to_owned())].0, "deny", "{merged}");
             assert_eq!(merge(&merged, "lints").unwrap(), merged, "idempotent for {f}");
         }
+    }
+
+    #[test]
+    fn merge_handles_empty_inline_and_inline_ancestors() {
+        let merged = merge("[package]\nname = \"x\"\nversion = \"0.1.0\"\nlints = {}\n", "lints").unwrap();
+        complete(&merged, "lints");
+        let ws = "workspace = { members = [\"a\"], resolver = \"3\" }\n";
+        let merged = merge(ws, "workspace.lints").unwrap();
+        complete(&merged, "workspace.lints");
+        assert_eq!(merge(&merged, "workspace.lints").unwrap(), merged);
+    }
+
+    #[test]
+    fn merge_keeps_crlf() {
+        let base = "[package]\r\nname = \"x\"\r\n";
+        let once = merge(base, "lints").unwrap();
+        assert!(!once.replace("\r\n", "").contains('\n'), "only CRLF line ends");
+        assert_eq!(merge(&once, "lints").unwrap(), once);
+        let partial = merge("[lints.clippy]\r\nunwrap_used = \"deny\"\r\n", "lints").unwrap();
+        assert!(!partial.replace("\r\n", "").contains('\n'));
+    }
+
+    #[test]
+    fn dashed_names_and_duplicates_resolve_to_the_weakest() {
+        let d = declared(&doc("[lints.clippy]\nunwrap_used = \"warn\"\nunwrap-used = \"allow\"\n"), "lints");
+        assert_eq!(d[&("clippy".to_owned(), "unwrap_used".to_owned())].0, "allow");
     }
 
     #[test]
