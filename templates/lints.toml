@@ -1,0 +1,67 @@
+# rust-guardrails lint set v1.
+# Every lint is "warn" on purpose: `check.sh` is the gate and fails on any
+# warning outside the paths listed as `generated` in .rust-guardrails/config.toml.
+# Use #[expect(lint, reason = "...")] for a justified local exception.
+# Sources: MS = Microsoft Pragmatic Rust Guidelines, G = Google Rust Style Guide,
+# E = Embark standard lints, API = Rust API Guidelines.
+
+[rust]
+rust_2018_idioms = { level = "warn", priority = -1 }  # modern idioms (E)
+unsafe_code = "warn"                  # unsafe needs an explicit, reviewed #[expect] (MS M-UNSAFE)
+let_underscore_drop = "warn"          # `let _ = guard;` drops at once, usually a bug
+
+[clippy]
+# Panics: an agent's shortcut that turns into a production crash (MS M-PANIC-IS-STOP).
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+exit = "warn"                         # process::exit skips destructors (E)
+
+# Lint overrides must be visible and justified (MS M-LINT-OVERRIDE-EXPECT).
+allow_attributes = "warn"             # use #[expect], which fails once the lint stops firing
+allow_attributes_without_reason = "warn"
+
+# Clones and ownership: "make the borrow checker quiet" (G: prefer borrows over deep copies).
+redundant_clone = "warn"
+implicit_clone = "warn"
+clone_on_ref_ptr = "warn"             # Arc::clone(&x) makes the cheap clone explicit
+needless_pass_by_value = "warn"
+inefficient_to_string = "warn"
+rc_mutex = "warn"                     # G: avoid Rc/Arc juggling; Rc<Mutex> is never right
+
+# Imports and API shape (G, MS M-NO-GLOB-REEXPORTS, MS M-SINGLE-ITEM-PATH).
+wildcard_imports = "warn"
+enum_glob_use = "warn"
+fn_params_excessive_bools = "warn"    # G: prefer enum over bool in APIs
+struct_excessive_bools = "warn"
+
+# Errors must keep their cause (MS M-APP-ERROR).
+map_err_ignore = "warn"
+let_underscore_must_use = "warn"
+match_wild_err_arm = "warn"
+
+# Async: blocking or holding locks across .await stalls the runtime.
+await_holding_lock = "warn"
+await_holding_refcell_ref = "warn"
+unused_async = "warn"
+large_futures = "warn"
+
+# Numeric casts: silent truncation and sign bugs.
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
+cast_lossless = "warn"
+
+# Unsafe, when allowed, must be documented (MS M-UNSAFE).
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+
+# Small correctness and clarity wins (E).
+mem_forget = "warn"
+string_add = "warn"
+match_wildcard_for_single_variants = "warn"
+unused_self = "warn"
+needless_continue = "warn"

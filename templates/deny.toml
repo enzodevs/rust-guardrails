@@ -1,0 +1,42 @@
+# rust-guardrails cargo-deny policy. Docs: https://embarkstudios.github.io/cargo-deny/
+[advisories]
+# Known vulnerabilities (RustSec) and yanked crates fail the check.
+ignore = []
+
+[licenses]
+# Permissive licenses only. Add a license here only after reading it.
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "CDLA-Permissive-2.0",
+  "BSL-1.0",
+  "CC0-1.0",
+  "MPL-2.0",          # file-level copyleft: changes to MPL files stay MPL; common in the ecosystem
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[licenses.private]
+# Unpublished workspace crates do not need a license.
+ignore = true
+
+[bans]
+multiple-versions = "allow"   # duplicate versions are common and rarely a bug
+wildcards = "deny"            # `version = "*"` makes builds unreproducible
+allow-wildcard-paths = true   # path dependencies inside the workspace are fine
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

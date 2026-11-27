@@ -1,0 +1,3 @@
+# ast-grep config for project-specific rules. Add rule files to rules/.
+ruleDirs:
+  - rules

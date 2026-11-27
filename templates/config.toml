@@ -1,0 +1,21 @@
+# rust-guardrails project config. Read by .rust-guardrails/check.sh.
+
+# "audit": findings are reported, only lints in `enforced` (and compile errors,
+# failing tests, lint drift) block. "enforce": every finding blocks.
+mode = "__MODE__"
+
+# Paths that are generated code and must never be hand-edited (globs from the
+# workspace root). Findings there are ignored.
+generated = [__GENERATED__]
+
+# Audit mode only: lints already at zero findings. They block from now on.
+# `setup.sh --ratchet` adds every lint that reached zero.
+enforced = []
+
+# Test runner: "cargo" (cargo test, always correct) or "nextest" (faster, but runs
+# each test in its own process; breaks suites that share in-process state).
+test_runner = "cargo"
+
+# Lints from the shipped set that this project turns off on purpose.
+# Format: "lint: reason". A missing reason fails the check.
+exceptions = []

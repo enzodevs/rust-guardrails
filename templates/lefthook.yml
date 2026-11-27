@@ -1,0 +1,9 @@
+# rust-guardrails git hooks. Install: lefthook install
+pre-commit:
+  jobs:
+    - name: rust-guardrails fast
+      run: .rust-guardrails/check.sh fast
+pre-push:
+  jobs:
+    - name: rust-guardrails all
+      run: .rust-guardrails/check.sh all

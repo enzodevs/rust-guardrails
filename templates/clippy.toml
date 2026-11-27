@@ -1,0 +1,6 @@
+# rust-guardrails clippy configuration.
+# Tests may unwrap and panic: a failing test is the point.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
