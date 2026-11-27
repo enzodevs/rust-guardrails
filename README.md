@@ -46,6 +46,10 @@ crate, a workspace or a framework app.
   output following [AXI](https://github.com/kunchenguid/axi), with sliceable
   findings so parallel agents can split a cleanup.
 
+<p align="center">
+  <img src="docs/readme/demo.gif" width="100%" alt="Demo: check.sh fails on an unwrap, still fails with drift when the lint is switched off with an allow attribute, and passes once the parse error is propagated with ?">
+</p>
+
 ## ⚡ Quick start
 
 **1. Install the skill** where your agent looks for skills. With Claude Code:
