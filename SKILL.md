@@ -46,6 +46,9 @@ writes a workflow that does).
 - While iterating: `.rust-guardrails/check.sh fast` (fmt, clippy, drift).
 - Before saying done: `.rust-guardrails/check.sh` (adds tests, deny, machete,
   ast-grep). Exit 0 means no blocking findings. Fix the cause, not the lint.
+- A builtin rule finding (`axum-path-syntax`, `sqlx-sqlite-fetch-returning`)
+  means code that compiles but fails at runtime on this crate version; the
+  message says the fix.
 - A `skipped` step is not a pass: its note says what is missing (usually
   `.rust-guardrails/install-tools.sh`). Mention skipped steps when reporting.
 - One slice of the last report, no rebuild:

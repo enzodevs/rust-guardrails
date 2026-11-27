@@ -100,6 +100,7 @@ for f in check.sh install-tools.sh toon.jq; do managed "$SKILL_DIR/scripts/$f" "
 managed "$T/lints.toml" "$GR/lints.toml"
 managed "$T/sgconfig.yml" "$GR/sgconfig.yml"
 managed "$T/rules-README.md" "$GR/rules/README.md"
+for r in "$T"/builtin-rules/*.yml; do managed "$r" "$GR/builtin-rules/$(basename "$r")"; done
 chmod +x "$GR/check.sh" "$GR/install-tools.sh"
 
 # ---------- lints ----------

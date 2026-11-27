@@ -1,0 +1,22 @@
+# requires: axum >= 0.8
+# Verified on axum 0.8.9: both forms compile, then panic when the router is built.
+id: axum-path-syntax
+language: rust
+severity: error
+message: "Axum 0.8 captures are `/{id}` and `/{*rest}`: `/:id` and `/*rest` compile, then panic when the router is built"
+rule:
+  any:
+    - kind: string_literal
+    - kind: raw_string_literal
+  regex: /[:*]
+  nthChild: 1
+  inside:
+    kind: arguments
+    inside:
+      kind: call_expression
+      has:
+        field: function
+        kind: field_expression
+        has:
+          field: field
+          regex: ^(route|route_service|nest|nest_service|add)$

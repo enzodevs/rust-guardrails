@@ -440,23 +440,46 @@ step_machete() {
   else add_step machete pass; fi
 }
 
+# lock_has NAME [MIN]: Cargo.lock resolves NAME, at version >= MIN (major.minor) when given.
+lock_has() {
+  [ -f "$ROOT/Cargo.lock" ] || return 1
+  awk -v n="$1" -v min="${2:-}" '
+    $0 == "name = \"" n "\"" {
+      getline v; gsub(/version = |"/, "", v); split(v, a, "."); split(min, m, ".")
+      if (min == "" || a[1] + 0 > m[1] + 0 || (a[1] + 0 == m[1] + 0 && a[2] + 0 >= m[2] + 0)) f = 1
+    }
+    END { exit !f }' "$ROOT/Cargo.lock"
+}
+
+# Builtin rules apply only when their "# requires: crate [>= x.y]" line holds for
+# this Cargo.lock, so adding a dependency later turns its rules on.
 step_astgrep() {
-  local sg="$SELF_DIR/sgconfig.yml" log="$LOGS/ast-grep.jsonl" rc
-  local any=0 r
-  for r in "$SELF_DIR"/rules/*.yml "$SELF_DIR"/rules/*.yaml; do [ -f "$r" ] && any=1; done
-  if [ "$any" = 0 ]; then add_step ast-grep skipped "no rules in .rust-guardrails/rules/"; return; fi
+  local log="$LOGS/ast-grep.jsonl" rc r req name min n=0
+  SG_RULES="$RUN/sg/rules"; mkdir -p "$SG_RULES"
+  for r in "$SELF_DIR"/rules/*.yml "$SELF_DIR"/rules/*.yaml; do
+    [ -f "$r" ] && cp "$r" "$SG_RULES/" && n=$((n + 1))
+  done
+  for r in "$SELF_DIR"/builtin-rules/*.yml; do
+    [ -f "$r" ] || continue
+    req="$(sed -n 's/^# requires: *//p' "$r" | head -n 1)"
+    name="${req%% *}"; min=""
+    case "$req" in *">="*) min="${req##*>=}"; min="${min# }" ;; esac
+    if [ -z "$name" ] || lock_has "$name" "$min"; then cp "$r" "$SG_RULES/builtin-$(basename "$r")"; n=$((n + 1)); fi
+  done
+  if [ "$n" = 0 ]; then add_step ast-grep skipped "no rules apply (none in .rust-guardrails/rules/, no builtin rule matches Cargo.lock)"; return; fi
   command -v ast-grep >/dev/null 2>&1 || { add_step ast-grep skipped "ast-grep not installed; run .rust-guardrails/install-tools.sh"; return; }
-  progress "ast-grep rules"
-  (cd "$ROOT" && ast-grep scan -c "$sg" --json=stream) >"$log" 2>"$LOGS/ast-grep.log"
+  printf 'ruleDirs:\n  - rules\n' >"$RUN/sg/sgconfig.yml"
+  progress "ast-grep rules ($n)"
+  (cd "$ROOT" && ast-grep scan -c "$RUN/sg/sgconfig.yml" --json=stream) >"$log" 2>"$LOGS/ast-grep.log"
   rc=$?
-  jq -c --arg gen "$GENERATED_RE" '
-    {step: "ast-grep", lint: .ruleId, file: .file, line: (.range.start.line + 1), message: ((.message // "") | .[0:200]), kind: "normal"}
+  jq -c --arg gen "$GENERATED_RE" --arg root "$ROOT/" '
+    {step: "ast-grep", lint: .ruleId, file: (.file | ltrimstr($root)), line: (.range.start.line + 1), message: ((.message // "") | .[0:200]), kind: "normal"}
     | select(($gen == "") or ((.file | test($gen)) | not))' "$log" >>"$FINDINGS" 2>/dev/null
-  if step_has_findings ast-grep; then add_step ast-grep fail
+  if step_has_findings ast-grep; then add_step ast-grep fail "$n rules"
   elif [ "$rc" != 0 ] && [ ! -s "$log" ]; then
     add_finding ast-grep guardrails_setup .rust-guardrails/rules 0 "ast-grep failed (bad rule file?): $(tail_note "$LOGS/ast-grep.log")" hard
     add_step ast-grep fail
-  else add_step ast-grep pass; fi
+  else add_step ast-grep pass "$n rules"; fi
 }
 
 # Blocking: hard always, advisory never; otherwise enforce mode, or the lint
@@ -540,7 +563,7 @@ if [ "$CMD" = ratchet ]; then
   # A skipped step measured nothing: never enforce it, never switch to enforce.
   skipped=" $(jq -r '[.[] | select(.status == "skipped" and (.note | startswith("no rules") | not)) | .step] | join(" ")' "$OUT_DIR/steps.json") "
   rules="" extra=""
-  case "$skipped" in *" ast-grep "*) ;; *) rules="$(cat "$SELF_DIR"/rules/*.yml "$SELF_DIR"/rules/*.yaml 2>/dev/null | awk '/^id:/ { print $2 }')" ;; esac
+  case "$skipped" in *" ast-grep "*) ;; *) rules="$(cat "$RUN"/sg/rules/*.yml "$RUN"/sg/rules/*.yaml 2>/dev/null | awk '/^id:/ { print $2 }')" ;; esac
   case "$skipped" in *" deny "*) ;; *) extra="$extra deny" ;; esac
   case "$skipped" in *" machete "*) ;; *) extra="$extra unused_dependency" ;; esac
   skip_note="$(printf '%s' "$skipped" | sed 's/^ *//; s/ *$//')"

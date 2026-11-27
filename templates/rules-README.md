@@ -15,4 +15,9 @@ ignores:
   - src/db/**
 ```
 
+Builtin rules live in `../builtin-rules/` (managed by setup; do not edit). Each
+starts with `# requires: <crate> [>= x.y]` and runs only while Cargo.lock
+satisfies it. They target code that compiles but is wrong for the resolved
+version, usually API knowledge from an older release.
+
 Docs: https://ast-grep.github.io/guide/rule-config.html

@@ -50,6 +50,15 @@ t "ação" "ação" "unicode unquoted"
 got="$(jq -L "$REPO/scripts" -rn 'include "toon"; [] | table("findings"; ["a"])')"
 yes_if "toon empty array is key: []" '[ "$got" = "findings: []" ]' "$got"
 
+# ---------- builtin ast-grep rules: every HIT line matches, no NO line does ----------
+FX="$REPO/tests/fixtures/rules.rs"
+for rule in "$REPO"/templates/builtin-rules/*.yml; do
+  id="$(awk '/^id:/ { print $2 }' "$rule")"
+  want="$(grep -n "HIT $id\$" "$FX" | cut -d: -f1 | paste -sd, -)"
+  got="$(ast-grep scan -r "$rule" "$FX" --json=stream 2>/dev/null | jq -r '.range.start.line + 1' | sort -n | paste -sd, -)"
+  if [ -n "$want" ] && [ "$want" = "$got" ]; then ok "rule $id matches exactly its fixture lines"; else bad "rule $id matches exactly its fixture lines" "want $want got $got"; fi
+done
+
 # ---------- the shipped lint list in check.sh matches the template ----------
 tpl="$(awk '/^\[/ {next} /=[ \t]*"allow"/ {next} /^[ \t]*[a-z0-9_]+[ \t]*=/ { n=$0; sub(/[ \t]*=.*/, "", n); gsub(/[ \t]/, "", n); print n }' "$REPO/templates/lints.toml" | sort)"
 emb="$(sed -n '/^REQUIRED_LINTS="/,/"$/p' "$REPO/scripts/check.sh" | tr -d '"' | sed 's/^REQUIRED_LINTS=//' | tr ' ' '\n' | grep . | sort)"
@@ -200,6 +209,14 @@ Q="$(new_crate unuseddep)"
 (cd "$Q" && cargo add -q itoa@1 >/dev/null 2>&1)
 out="$(setup_in "$Q")"
 has "unused dependency means audit" "$out" "mode: audit"
+
+# builtin rules turn on from Cargo.lock
+printf 'pub fn n() -> usize {\n    itoa::Buffer::new().format(1).len()\n}\n' >"$Q/src/num.rs"; echo 'mod num;' >>"$Q/src/main.rs"
+printf '# requires: itoa >= 1.0\nid: test-on\nlanguage: rust\nseverity: warning\nmessage: on\nrule:\n  pattern: itoa::Buffer::new()\n' >"$Q/.rust-guardrails/builtin-rules/on.yml"
+printf '# requires: itoa >= 9.0\nid: test-off\nlanguage: rust\nseverity: warning\nmessage: off\nrule:\n  pattern: itoa::Buffer::new()\n' >"$Q/.rust-guardrails/builtin-rules/off.yml"
+out="$(check_in "$Q" all)"
+has "builtin rule on when Cargo.lock satisfies requires" "$out" "test-on,src/num.rs,2,"
+hasnt "builtin rule off when the version is too low" "$out" "test-off"
 
 # ---------- project-owned files survive ----------
 B="$(new_crate brown)"

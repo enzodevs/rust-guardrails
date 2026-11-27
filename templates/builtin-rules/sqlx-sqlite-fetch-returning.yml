@@ -1,0 +1,23 @@
+# requires: sqlx-sqlite
+# Verified on sqlx 0.9.1: with a reader holding the lock, fetch_one returns
+# Ok(id) after the busy timeout while the row is never stored; fetch_all and
+# execute return "database is locked".
+id: sqlx-sqlite-fetch-returning
+language: rust
+severity: error
+message: "With SQLite, fetch_one/fetch_optional on INSERT/UPDATE/DELETE ... RETURNING can return Ok while the write fails (database is locked at commit); use fetch_all and take the first row"
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        kind: field_expression
+        has:
+          field: field
+          regex: ^fetch_(one|optional)$
+    - has:
+        stopBy: end
+        any:
+          - kind: string_literal
+          - kind: raw_string_literal
+        regex: (?is)\b(insert|update|delete)\b.*\breturning\b

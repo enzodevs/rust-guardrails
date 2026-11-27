@@ -33,7 +33,9 @@ switches to `enforce`.
 
 `fmt`, `clippy` (whole workspace, all targets), lint **drift** (fails if a
 shipped lint was lowered, removed or excepted without a reason), tests,
-`cargo-deny`, `cargo-machete`, and project ast-grep rules. Output is
+`cargo-deny`, `cargo-machete`, project ast-grep rules, and builtin rules for
+code that compiles but is wrong for the resolved crate version (Axum 0.8
+`/:id` routes, SQLite `fetch_one` on `... RETURNING`; each verified by a probe). Output is
 [TOON](https://github.com/toon-format/toon) following
 [AXI](https://github.com/kunchenguid/axi):
 
