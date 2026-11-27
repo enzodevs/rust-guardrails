@@ -19,14 +19,15 @@ cd my-rust-project
 | `deny.toml` | RustSec advisories, permissive licenses only, no wildcard versions, crates.io only |
 | `lefthook.yml` | pre-commit `check.sh fast`, pre-push `check.sh all` |
 | `AGENTS.md` | a marked block appended or refreshed; the rest of the file is untouched |
-| `.rust-guardrails/` | `check.sh`, `install-tools.sh`, lint set copy, `config.toml`, ast-grep rules dir |
+| `.rust-guardrails/` | `check.sh`, `install-tools.sh`, `toon.jq`, lint reference and paste-ready blocks, `config.toml`, ast-grep rules dir |
 
 Project-owned files that already exist are kept and reported, never overwritten.
 
 **Mode is measured, not guessed.** Zero findings: `enforce` (every finding
 blocks). Otherwise `audit`: everything is reported, only compile errors, failing
-tests, lint drift and ratcheted lints block. `setup.sh --ratchet` locks in every
-lint that reached zero; at zero overall the project switches to `enforce`.
+tests, lint drift and ratcheted checks block. Ratcheting locks in every
+check that reached zero (`check.sh ratchet`); at zero overall the project
+switches to `enforce`.
 
 ## What check does
 
@@ -38,35 +39,58 @@ shipped lint was lowered, removed or excepted without a reason), tests,
 
 ```
 check: fail
+source: all
 mode: enforce
+exceptions: 0
+generated: []
 steps[7]{step,status,note}:
   fmt,pass,""
   clippy,fail,""
+  drift,pass,""
   ...
-summary: 3 findings, 3 blocking, showing 3
+total: 3
+blocking: 3
+shown: 3
 findings[3]{lint,file,line,message}:
   unwrap_used,src/db.rs,42,used `unwrap()` on an `Option` value
   ...
 by_lint[2]{lint,count,blocking}:
   unwrap_used,2,2
   ...
+help[2]{hint}:
+  ...
 ```
 
 `check.sh findings --lint X | --path P` slices the last report without rebuilding,
-which is how parallel agents split a brownfield cleanup.
+which is how parallel agents split a brownfield cleanup. Filters change what is
+shown, never the verdict or the exit code.
+
+## Threat model
+
+The gate stops the common ways an agent makes a check pass without fixing code:
+lowered or removed lints, allowed lint groups, positive-priority `allow`
+overrides, `#![allow(warnings)]`, `allow(clippy::allow_attributes)`,
+`cfg(not(clippy))`, `-A`/`--cap-lints` rustflags in env or `.cargo/config.toml`,
+over-broad `generated` globs, and exceptions without reasons. It cannot stop an
+agent from editing `.rust-guardrails/config.toml` (mode, generated, exceptions)
+or `check.sh` itself. Every report prints mode, exception count and generated
+globs, and those files belong in code review (for example a CODEOWNERS entry
+for `.rust-guardrails/`).
 
 ## Tools
 
 `install-tools.sh` pins jq, lefthook, cargo-deny, cargo-machete, cargo-nextest
 and ast-grep to official GitHub release binaries, verifies SHA-256 before
 unpacking, and installs to `~/.local/share/rust-guardrails/bin`. Pins are at
-least 7 days old when chosen. Without a prebuilt binary for the platform it
-falls back to `cargo install --locked`.
+least 7 days old when chosen, and each binary must run `--version` before it is
+installed. Without a prebuilt binary for the platform (today: cargo-deny on
+Intel macOS) it falls back to `cargo install --locked`, which verifies crate
+checksums against the crates.io index instead of a pinned hash.
 
 ## Develop
 
 ```sh
-tests/run.sh        # end-to-end self-test in throwaway projects (~5 s warm)
+tests/run.sh        # end-to-end self-test in throwaway projects
 shellcheck scripts/*.sh tests/*.sh
 ```
 

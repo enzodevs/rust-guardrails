@@ -11,18 +11,23 @@ tests, and a lint-drift check, behind one command with compact TOON output.
 
 ## 1. Set up (once per project, safe to rerun)
 
-From the project root, run this skill's script:
+If `.rust-guardrails/` already exists, skip to the work loop. Otherwise setup
+edits `Cargo.toml`, installs git hooks and downloads tools: confirm with the user
+first unless they asked for it. Then, from the project root:
 
 ```sh
-<this-skill-dir>/scripts/setup.sh
+<this-skill-dir>/scripts/setup.sh            # add --ci for a GitHub workflow
 ```
 
 It installs pinned, checksum-verified tools without sudo, writes
 `[lints]`/`[workspace.lints]`, `clippy.toml`, `deny.toml`, `lefthook.yml`,
-`.rust-guardrails/`, and a marked block in `AGENTS.md`. Existing project files
-are never overwritten: it reports `kept` and you merge by hand when needed.
+`.rust-guardrails/`, and a marked block in `AGENTS.md`. Missing lints are added to
+an existing `[lints]` table; other existing project files are never overwritten.
+A `kept` row means a manual step, and its note says which (for lints, paste from
+`.rust-guardrails/lints-lints.toml` or `lints-workspace.lints.toml`). Until a
+kept `[lints]` table is complete, drift findings block.
 
-It measures the project and picks the mode itself:
+It runs the full gate once and picks the mode itself:
 
 - `mode: enforce`: zero findings. Every finding blocks from now on.
 - `mode: audit`: existing debt. Findings are reported; only compile errors,
@@ -37,6 +42,8 @@ writes a workflow that does).
 - While iterating: `.rust-guardrails/check.sh fast` (fmt, clippy, drift).
 - Before saying done: `.rust-guardrails/check.sh` (adds tests, deny, machete,
   ast-grep). Exit 0 means no blocking findings. Fix the cause, not the lint.
+- A `skipped` step is not a pass: its note says what is missing (usually
+  `.rust-guardrails/install-tools.sh`). Mention skipped steps when reporting.
 - One slice of the last report, no rebuild:
   `check.sh findings --lint <lint>` or `--path <dir>`.
 
@@ -46,18 +53,21 @@ writes a workflow that does).
 2. Fix one lint (or one directory) per batch. With several agents, give each a
    disjoint slice from `check.sh findings --lint X` or `--path P` so edits do
    not collide.
-3. After each batch: `setup.sh --ratchet`. Every lint at zero joins `enforced`
-   and blocks regressions; with nothing left the project switches to enforce.
+3. After each batch: `.rust-guardrails/check.sh ratchet`. Every check at zero
+   joins `enforced` and blocks regressions; with nothing left the project
+   switches to enforce.
 
 ## 4. Never
 
-- Lower, remove or `allow` a lint in `[lints]`, or edit `.rust-guardrails/lints.toml`.
-  The drift check fails on it. A lint that is wrong for this project goes in
-  `exceptions = ["lint: reason"]` in `.rust-guardrails/config.toml`, and you tell
-  the user.
+- Lower, remove or `allow` a lint or lint group in `[lints]`, add `-A` or
+  `--cap-lints` rustflags, or hide code from clippy with `cfg(not(clippy))`.
+  The drift check fails on all of these. A lint that is wrong for this project
+  goes in `exceptions = ["lint: reason"]` in `.rust-guardrails/config.toml`,
+  and you tell the user. Never change `mode`, `generated` or `exceptions`
+  without the user's approval: every report prints them for review.
 - Use `#[allow(...)]`. Use `#[expect(lint, reason = "...")]`, where the reason
-  states the invariant that makes it safe ("index checked by len() above"), not
-  "needed" or "fix later".
+  states the invariant that makes it safe ("regex literal, covered by
+  test_parse"), not "needed" or "fix later".
 - Edit paths listed in `generated` (for example Loco's `src/models/_entities/`).
   Regenerate them.
 - Skip hooks (`git commit --no-verify`) or edit `lefthook.yml` to pass a commit.

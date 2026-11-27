@@ -11,7 +11,7 @@ GUARDRAILS_HOME="${RUST_GUARDRAILS_HOME:-$HOME/.local/share/rust-guardrails}"
 BIN_DIR="$GUARDRAILS_HOME/bin"
 
 usage() {
-  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 CHECK_ONLY=0
@@ -57,9 +57,8 @@ ast-grep 0.51.3 macos-x86_64 zip af04ed50179e51316a0139b8bb39502a3841d6c8e9fd9a4
 ast-grep 0.51.3 macos-aarch64 zip 7954eab1e2803d1485f263377be7f359db6d3915312b5d773cd575eb009330b1 https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-aarch64-apple-darwin.zip
 '
 TOOLS='jq lefthook cargo-deny cargo-machete cargo-nextest ast-grep'
-CLEANUP=""
-# shellcheck disable=SC2086
-trap 'rm -rf $CLEANUP' EXIT
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 
 tilde() {
   case "$1" in
@@ -102,9 +101,8 @@ pinned_version() {
 
 install_from_release() {
   local tool="$1" version="$2" kind="$3" sha="$4" url="$5"
-  local dest="$BIN_DIR/.store/$tool-$version" tmp actual file
-  tmp="$(mktemp -d)"
-  CLEANUP="$CLEANUP $tmp"
+  local dest="$BIN_DIR/.store/$tool-$version" tmp="$WORK/$tool" actual file
+  mkdir -p "$tmp"
   echo "installing $tool $version" >&2
   curl -fsSL --retry 2 -o "$tmp/download" "$url"
   actual="$(sha256_of "$tmp/download")"
@@ -126,9 +124,15 @@ install_from_release() {
     echo "error: $tool binary not found inside the $tool $version archive"
     return 1
   fi
+  chmod +x "$file"
+  if ! "$file" --version >/dev/null 2>&1; then
+    echo "error: $tool $version does not run on this machine"
+    return 1
+  fi
+  # Copy under a temp name, then rename: an interrupted install never leaves a stub.
   mkdir -p "$dest"
-  cp "$file" "$dest/$tool"
-  chmod +x "$dest/$tool"
+  cp "$file" "$dest/.$tool.partial"
+  mv -f "$dest/.$tool.partial" "$dest/$tool"
   ln -sf "$dest/$tool" "$BIN_DIR/$tool"
 }
 
@@ -139,11 +143,12 @@ install_with_cargo() {
     echo "error: no prebuilt $tool for this platform and cargo is not installed"
     return 1
   fi
+  # No pinned binary hash here: cargo verifies crate checksums against the crates.io index.
   echo "installing $tool $version with cargo install --locked (no prebuilt binary for this platform)" >&2
-  cargo install --locked --quiet --root "$dest" "$tool@$version"
+  cargo install --locked --quiet --root "$WORK/cargo-$tool" "$tool@$version" || return 1
   mkdir -p "$dest"
-  mv "$dest/bin/$tool" "$dest/$tool"
-  rm -rf "${dest:?}/bin"
+  cp "$WORK/cargo-$tool/bin/$tool" "$dest/.$tool.partial"
+  mv -f "$dest/.$tool.partial" "$dest/$tool"
   ln -sf "$dest/$tool" "$BIN_DIR/$tool"
 }
 
@@ -171,40 +176,42 @@ ensure_rustup_components() {
 }
 
 main() {
-  local platform tool row version kind sha url installed=0 skipped=0 missing=0
+  local platform tool row version rows="" status installed=0 skipped=0 missing=0 failed=0
   platform="$(detect_platform)"
   mkdir -p "$BIN_DIR"
   ensure_rustup_components
 
-  echo "tools[6]{tool,version,status}:"
   for tool in $TOOLS; do
     version="$(pinned_version "$tool")"
-    if [ -x "$BIN_DIR/.store/$tool-$version/$tool" ]; then
-      echo "  $tool,$version,installed"
-      skipped=$((skipped + 1))
-      continue
-    fi
-    if [ "$CHECK_ONLY" = 1 ]; then
-      echo "  $tool,$version,missing"
-      missing=$((missing + 1))
-      continue
-    fi
-    row="$(lookup "$tool" "$platform")"
-    if [ -n "$row" ]; then
-      # shellcheck disable=SC2086
-      set -- $row
-      install_from_release "$tool" "$1" "$2" "$3" "$4"
+    if [ -x "$BIN_DIR/.store/$tool-$version/$tool" ] && "$BIN_DIR/.store/$tool-$version/$tool" --version >/dev/null 2>&1; then
+      status=installed; skipped=$((skipped + 1))
+    elif [ "$CHECK_ONLY" = 1 ]; then
+      status=missing; missing=$((missing + 1))
     else
-      install_with_cargo "$tool" "$version"
+      row="$(lookup "$tool" "$platform")"
+      if [ -n "$row" ]; then
+        # shellcheck disable=SC2086
+        set -- $row
+        if install_from_release "$tool" "$1" "$2" "$3" "$4" >&2; then status=new; else status=failed; fi
+      elif install_with_cargo "$tool" "$version" >&2; then status=new-from-source
+      else status=failed; fi
+      case "$status" in new*) installed=$((installed + 1)) ;; *) failed=$((failed + 1)) ;; esac
     fi
-    echo "  $tool,$version,new"
-    installed=$((installed + 1))
+    rows="$rows  $tool,$version,$status
+"
   done
+  echo "tools[6]{tool,version,status}:"
+  printf '%s' "$rows"
   echo "bin: $(tilde "$BIN_DIR")"
-  echo "summary: $installed new, $skipped already installed, $missing missing"
+  echo "new: $installed"
+  echo "already_installed: $skipped"
+  echo "missing: $missing"
+  echo "failed: $failed"
   if [ "$missing" -gt 0 ]; then
-    echo "help: run install-tools.sh to install the missing tools"
+    echo "help[1]{hint}:"
+    echo '  "Run install-tools.sh without --check to install the missing tools"'
   fi
+  [ "$failed" = 0 ]
 }
 
 main

@@ -16,6 +16,7 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 todo = "warn"
+unreachable = "warn"                  # `unwrap_or_else(|| unreachable!())` is unwrap in disguise
 unimplemented = "warn"
 dbg_macro = "warn"
 exit = "warn"                         # process::exit skips destructors (E)
