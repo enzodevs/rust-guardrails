@@ -67,6 +67,15 @@ help[2]{hint}:
 which is how parallel agents split a brownfield cleanup. Filters change what is
 shown, never the verdict or the exit code.
 
+## Mutation testing
+
+`check.sh mutants` runs cargo-mutants on the Rust lines changed since `--base`
+(default `HEAD`, plus untracked files). It catches tests that pass by
+construction, which no lint can see. Measured on a 21k-line project: about
+3.5 s and 0.5 GB per mutant, one at a time; a small change is under a minute,
+the whole project (3,315 mutants) about 3 hours. It is advisory and not part
+of `all`, the hooks or CI.
+
 ## Threat model
 
 The gate stops the common ways an agent makes a check pass without fixing code:

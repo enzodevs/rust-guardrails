@@ -2,15 +2,18 @@
 # rust-guardrails check: the single quality gate for this Rust project.
 # Output is TOON on stdout; progress goes to stderr; logs in <target>/rust-guardrails/.
 #
-# Usage: check.sh [all|fast|findings|ratchet] [flags]
+# Usage: check.sh [all|fast|findings|ratchet|mutants] [flags]
 #   all (default)  fmt, clippy, drift, tests, cargo-deny, cargo-machete, ast-grep
 #   fast           fmt, clippy, drift (pre-commit)
 #   findings       show the last report again, without rebuilding
 #   ratchet        audit mode: run all, then enforce every check that reached zero
+#   mutants        mutation-test the Rust lines changed vs --base (default HEAD,
+#                  plus untracked files); advisory, never blocks; minutes, not seconds
 # Flags (all, fast, findings):
 #   --lint NAME    show only this lint/rule     --path PREFIX  only files under PREFIX
 #   --limit N      rows to show (default 20, 0 = all)
 #   --require-mode MODE  fail unless config.toml mode is MODE (use enforce in CI)
+#   --base REF     mutants only: compare against REF (for a branch: --base main)
 #   -h, --help     this help                    -V, --version  print version
 # Exit: 0 = no blocking findings, 1 = blocking findings or setup error, 2 = usage error.
 # Filters change what is shown, never the verdict or the exit code.
@@ -39,12 +42,13 @@ needless_continue"
 # Lint groups that, set to allow, silence the shipped lints.
 LINT_GROUPS="warnings all restriction pedantic nursery style complexity correctness suspicious perf cargo"
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
 
-CMD=all LINT_FILTER="" PATH_FILTER="" LIMIT=20 REQUIRE_MODE=""
+CMD=all LINT_FILTER="" PATH_FILTER="" LIMIT=20 REQUIRE_MODE="" BASE=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    all | fast | findings | ratchet) CMD="$1" ;;
+    all | fast | findings | ratchet | mutants) CMD="$1" ;;
+    --base) [ $# -ge 2 ] || { echo "error: --base needs a git ref"; exit 2; }; BASE="$2"; shift ;;
     --lint) [ $# -ge 2 ] || { echo "error: --lint needs a value"; exit 2; }; LINT_FILTER="${2#clippy::}"; shift ;;
     --path) [ $# -ge 2 ] || { echo "error: --path needs a value"; exit 2; }; PATH_FILTER="${2#./}"; shift ;;
     --limit)
@@ -59,13 +63,16 @@ while [ $# -gt 0 ]; do
     -V | -v | --version) echo "$VERSION"; exit 0 ;;
     *)
       echo "error: unknown argument $1"
-      echo "help: check.sh [all|fast|findings|ratchet] [--lint NAME] [--path PREFIX] [--limit N] [--require-mode MODE]"
+      echo "help: check.sh [all|fast|findings|ratchet|mutants] [--lint NAME] [--path PREFIX] [--limit N] [--require-mode MODE] [--base REF]"
       exit 2 ;;
   esac
   shift
 done
 if [ "$CMD" = ratchet ] && { [ -n "$LINT_FILTER" ] || [ -n "$PATH_FILTER" ]; }; then
   echo "error: ratchet takes no filters"; exit 2
+fi
+if [ -n "$BASE" ] && [ "$CMD" != mutants ]; then
+  echo "error: --base only applies to mutants"; exit 2
 fi
 
 fail_setup() {
@@ -482,6 +489,44 @@ step_astgrep() {
   else add_step ast-grep pass "$n rules"; fi
 }
 
+# Mutation testing on the changed lines: each missed mutant is a code change that
+# no test notices. Advisory: it guides test writing and never blocks.
+step_mutants() {
+  local log="$LOGS/mutants.log" diff="$RUN/mutants.diff" rc base="${BASE:-HEAD}" f n=0 total
+  command -v cargo-mutants >/dev/null 2>&1 || { add_step mutants skipped "cargo-mutants not installed; run .rust-guardrails/install-tools.sh"; return; }
+  git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || { add_step mutants skipped "needs a git repository to find changed lines"; return; }
+  git -C "$ROOT" rev-parse --verify -q "$base^{commit}" >/dev/null ||
+    { add_finding mutants guardrails_setup "" 0 "unknown git ref $base" hard; add_step mutants fail; return; }
+  # Tracked changes plus untracked files, paths relative to the Cargo root.
+  (cd "$ROOT" && git diff --relative "$base" -- '*.rs') >"$diff"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    (cd "$ROOT" && git diff --no-index -- /dev/null "$f") >>"$diff"
+  done <<EOF
+$(cd "$ROOT" && git -c core.quotePath=false ls-files --others --exclude-standard -- '*.rs')
+EOF
+  [ -s "$diff" ] || { add_step mutants pass "no Rust changes vs $base"; return; }
+  progress "cargo mutants on Rust changes vs $base (one build and test run per mutant)"
+  set --
+  [ "$TEST_RUNNER" = nextest ] && set -- --test-tool=nextest
+  (cd "$ROOT" && cargo mutants --in-diff "$diff" --no-shuffle -o "$RUN/mut" "$@") >"$log" 2>&1
+  rc=$?
+  case "$rc" in
+    0 | 2 | 3) ;;
+    4) add_finding mutants test_failed "" 0 "tests fail before any mutation; fix them first (check.sh)" hard; add_step mutants fail; return ;;
+    *) add_finding mutants guardrails_setup "" 0 "cargo mutants failed: $(tail_note "$log")" hard; add_step mutants fail; return ;;
+  esac
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    f="${line%%:*}"; rest="${line#*:}"; ln="${rest%%:*}"
+    is_generated "$f" && continue
+    n=$((n + 1))
+    add_finding mutants mutant_missed "$f" "$ln" "tests still pass after: ${line#*: }" advisory
+  done <"$RUN/mut/mutants.out/missed.txt"
+  total="$(sed -n 's/^\([0-9][0-9]*\) mutants tested.*/\1/p' "$log" | tail -n 1)"
+  add_step mutants "$([ "$n" = 0 ] && echo pass || echo fail)" "$n missed of $total mutants"
+}
+
 # Blocking: hard always, advisory never; otherwise enforce mode, or the lint
 # (or "deny" for deny::*) is listed in `enforced`.
 finalize() {
@@ -517,11 +562,16 @@ report() { # $1 findings.json  $2 steps.json  $3 source command
         ($sel | group_by(.lint) | map({lint: .[0].lint, count: length, blocking: (map(select(.blocking)) | length)})
          | sort_by(-.count) | table("by_lint"; ["lint", "count", "blocking"]))
        else empty end),
+      (if $source == "mutants" then
+        ([ (if ($all | length) > 0 then "Each row is a change no test noticed: add a test that fails on it, then rerun `check.sh mutants`" else empty end),
+           "Full report: \($out)/mutants.toon, mutant diffs: \($out)/logs/mutants.log" ] | map({hint: .}) | table("help"; ["hint"]))
+       else
       ([ (if ($sel | length) > ($shown | length) then "Run `.rust-guardrails/check.sh findings --limit 0` to show all \($sel | length)" else empty end),
          (if ($all | length) > 0 then "Run `.rust-guardrails/check.sh findings --lint <lint>` or `--path <dir>` for one slice" else empty end),
          (if $mode == "audit" and ($all | length) > 0 then "After fixing a batch, run `.rust-guardrails/check.sh ratchet`" else empty end),
          (if ($all | length) > 0 then "Full report: \($out)/findings.toon, logs: \($out)/logs/" else empty end)
        ] | map({hint: .}) | if length > 0 then table("help"; ["hint"]) else empty end)
+      end)
   ' "$1"
 }
 
@@ -529,6 +579,17 @@ if [ "$CMD" = findings ]; then
   [ -f "$OUT_DIR/findings.json" ] || fail_setup "no report yet" "run .rust-guardrails/check.sh first"
   report "$OUT_DIR/findings.json" "$OUT_DIR/steps.json" "$(cat "$OUT_DIR/source" 2>/dev/null || echo unknown)"
   jq -e 'map(select(.blocking)) | length == 0' "$OUT_DIR/findings.json" >/dev/null
+  exit $?
+fi
+
+if [ "$CMD" = mutants ]; then
+  step_mutants
+  finalize >"$RUN/findings.json"
+  jq -sc . "$STEPS" >"$RUN/steps.json"
+  ( LIMIT=0 LINT_FILTER="" PATH_FILTER=""; report "$RUN/findings.json" "$RUN/steps.json" mutants ) >"$OUT_DIR/mutants.toon"
+  [ -f "$LOGS/mutants.log" ] && cp "$LOGS/mutants.log" "$OUT_DIR/logs/mutants.log"
+  report "$RUN/findings.json" "$RUN/steps.json" mutants
+  jq -e 'map(select(.blocking)) | length == 0' "$RUN/findings.json" >/dev/null
   exit $?
 fi
 

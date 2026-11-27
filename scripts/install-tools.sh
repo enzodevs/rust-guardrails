@@ -55,8 +55,10 @@ ast-grep 0.51.3 linux-x86_64 zip 22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef473
 ast-grep 0.51.3 linux-aarch64 zip 5b44fd68e78744934b359b07badce347d4197ed50b341d50f1f99d056ecedb08 https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-aarch64-unknown-linux-gnu.zip
 ast-grep 0.51.3 macos-x86_64 zip af04ed50179e51316a0139b8bb39502a3841d6c8e9fd9a4bac40987a8c7c3acd https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-apple-darwin.zip
 ast-grep 0.51.3 macos-aarch64 zip 7954eab1e2803d1485f263377be7f359db6d3915312b5d773cd575eb009330b1 https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-aarch64-apple-darwin.zip
+cargo-mutants 27.1.0 linux-x86_64 tgz dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz
+cargo-mutants 27.1.0 macos-x86_64 tgz 7109a9e9673fe0b977f622e6f32383b6d1cbbf3fbb63b7c30db3267462c74670 https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-apple-darwin.tar.gz
 '
-TOOLS='jq lefthook cargo-deny cargo-machete cargo-nextest ast-grep'
+TOOLS='jq lefthook cargo-deny cargo-machete cargo-nextest ast-grep cargo-mutants'
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -99,6 +101,9 @@ pinned_version() {
   printf '%s\n' "$MANIFEST" | awk -v t="$1" '$1 == t { print $2; exit }'
 }
 
+# Smoke test: the binary runs on this machine. cargo-mutants only answers as a cargo subcommand.
+runs() { case "$(basename "$1")" in cargo-mutants) "$1" mutants --version ;; *) "$1" --version ;; esac >/dev/null 2>&1; }
+
 install_from_release() {
   local tool="$1" version="$2" kind="$3" sha="$4" url="$5"
   local dest="$BIN_DIR/.store/$tool-$version" tmp="$WORK/$tool" actual file
@@ -130,7 +135,7 @@ install_from_release() {
     return 1
   fi
   chmod +x "$file"
-  if ! "$file" --version >/dev/null 2>&1; then
+  if ! runs "$file"; then
     echo "error: $tool $version does not run on this machine"
     return 1
   fi
@@ -190,7 +195,7 @@ main() {
 
   for tool in $TOOLS; do
     version="$(pinned_version "$tool")"
-    if [ -x "$BIN_DIR/.store/$tool-$version/$tool" ] && "$BIN_DIR/.store/$tool-$version/$tool" --version >/dev/null 2>&1; then
+    if [ -x "$BIN_DIR/.store/$tool-$version/$tool" ] && runs "$BIN_DIR/.store/$tool-$version/$tool"; then
       status=installed; skipped=$((skipped + 1))
     elif [ "$CHECK_ONLY" = 1 ]; then
       status=missing; missing=$((missing + 1))
@@ -207,7 +212,8 @@ main() {
     rows="$rows  $tool,$version,$status
 "
   done
-  echo "tools[6]{tool,version,status}:"
+  # shellcheck disable=SC2086 # count words on purpose
+  echo "tools[$(printf '%s\n' $TOOLS | grep -c .)]{tool,version,status}:"
   printf '%s' "$rows"
   echo "bin: $(tilde "$BIN_DIR")"
   echo "new: $installed"

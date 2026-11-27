@@ -199,6 +199,33 @@ has "ratchet with skipped steps stays in audit" "$out" "mode: audit"
 has "ratchet names the skipped steps" "$out" "not_measured: deny machete"
 hasnt "ratchet does not enforce a skipped deny" "$(grep '^enforced' "$R/.rust-guardrails/config.toml")" '"deny"'
 
+# ---------- mutants: advisory mutation testing of changed lines ----------
+M="$(new_crate mutants)"
+setup_in "$M" >/dev/null
+(cd "$M" && git add -A && git commit -qm base --no-verify)
+out="$(check_in "$M" mutants)"
+has "mutants with no changes passes" "$out" "no Rust changes vs HEAD"
+cat >"$M/src/depth.rs" <<'EOF'
+pub fn label(depth: usize) -> &'static str {
+    if depth > 3 { "deep" } else { "shallow" }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn runs() {
+        assert!(!super::label(5).is_empty());
+    }
+}
+EOF
+printf 'pub mod depth;\n' | cat - "$M/src/main.rs" >"$M/x" && mv "$M/x" "$M/src/main.rs"
+out="$(check_in "$M" mutants)"; rc=$?
+code "missed mutants never block" "$rc" 0 "$out"
+has "missed mutant reported on the changed line" "$out" "mutant_missed,src/depth.rs,2,"
+out="$(check_in "$M" mutants --base no-such-ref)"; rc=$?
+code "unknown --base fails" "$rc" 1 "$out"
+(cd "$M" && .rust-guardrails/check.sh fast --base HEAD >/dev/null 2>&1); code "--base outside mutants is a usage error" "$?" 2
+
 # ---------- usage errors ----------
 (cd "$P" && .rust-guardrails/check.sh --bogus >/dev/null 2>&1); code "check unknown flag" "$?" 2
 "$SETUP" --bogus >/dev/null 2>&1; code "setup unknown flag" "$?" 2

@@ -51,6 +51,10 @@ writes a workflow that does).
   message says the fix.
 - A `skipped` step is not a pass: its note says what is missing (usually
   `.rust-guardrails/install-tools.sh`). Mention skipped steps when reporting.
+- After adding logic and its tests: `.rust-guardrails/check.sh mutants`
+  (`--base main` for a branch). It mutates only the changed lines; each
+  `mutant_missed` row is a change your tests did not notice. Add a test that
+  fails on it. Advisory, never blocks; takes minutes on large changes.
 - One slice of the last report, no rebuild:
   `check.sh findings --lint <lint>` or `--path <dir>`.
 
