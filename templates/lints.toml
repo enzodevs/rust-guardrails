@@ -7,6 +7,7 @@
 
 [rust]
 rust_2018_idioms = { level = "warn", priority = -1 }  # modern idioms (E)
+elided_lifetimes_in_paths = "allow"   # style only (`Formatter<'_>`), no autofix; 70% of findings on a 21k-line brownfield
 unsafe_code = "warn"                  # unsafe needs an explicit, reviewed #[expect] (MS M-UNSAFE)
 let_underscore_drop = "warn"          # `let _ = guard;` drops at once, usually a bug
 

@@ -51,7 +51,7 @@ got="$(jq -L "$REPO/scripts" -rn 'include "toon"; [] | table("findings"; ["a"])'
 yes_if "toon empty array is key: []" '[ "$got" = "findings: []" ]' "$got"
 
 # ---------- the shipped lint list in check.sh matches the template ----------
-tpl="$(awk '/^\[/ {next} /^[ \t]*[a-z0-9_]+[ \t]*=/ { n=$0; sub(/[ \t]*=.*/, "", n); gsub(/[ \t]/, "", n); print n }' "$REPO/templates/lints.toml" | sort)"
+tpl="$(awk '/^\[/ {next} /=[ \t]*"allow"/ {next} /^[ \t]*[a-z0-9_]+[ \t]*=/ { n=$0; sub(/[ \t]*=.*/, "", n); gsub(/[ \t]/, "", n); print n }' "$REPO/templates/lints.toml" | sort)"
 emb="$(sed -n '/^REQUIRED_LINTS="/,/"$/p' "$REPO/scripts/check.sh" | tr -d '"' | sed 's/^REQUIRED_LINTS=//' | tr ' ' '\n' | grep . | sort)"
 yes_if "REQUIRED_LINTS matches templates/lints.toml" '[ "$tpl" = "$emb" ]' "$(diff <(echo "$tpl") <(echo "$emb"))"
 
@@ -60,6 +60,7 @@ P="$(new_crate green)"
 out="$(setup_in "$P")"
 has "greenfield picks enforce" "$out" "mode: enforce"
 has "lints added" "$(cat "$P/Cargo.toml")" "[lints.clippy]"
+has "noisy idiom lint allowed" "$(cat "$P/Cargo.toml")" 'elided_lifetimes_in_paths = "allow"'
 out="$(check_in "$P")"; rc=$?
 code "clean project passes" "$rc" 0 "$out"
 has "empty state is key: []" "$out" "findings: []"
