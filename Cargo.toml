@@ -5,6 +5,10 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 description = "Quality gates for agent-written Rust: curated lints, drift checks, cargo-deny, machete, ast-grep, TOON output"
+repository = "https://github.com/enzodevs/rust-guardrails"
+readme = "README.md"
+keywords = ["clippy", "lints", "ai-agents", "code-quality", "ci"]
+categories = ["development-tools", "command-line-utilities"]
 include = ["src/**", "templates/**", "LICENSE", "README.md"]
 
 [dependencies]

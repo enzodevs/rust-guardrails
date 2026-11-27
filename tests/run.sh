@@ -324,11 +324,11 @@ has "generated code does not block the mode" "$out" "mode: enforce"
 
 C="$(new_crate cold)"
 setup_in "$C" >/dev/null
-out="$(cd "$C" && RUST_GUARDRAILS_HOME="$WORK/cold-home" .rust-guardrails/install-tools.sh 2>&1)"; rc=$?
-code "install-tools without the binary fails" "$rc" 1 "$out"
-has "install-tools without the binary says how to get it" "$out" "run scripts/setup.sh from the rust-guardrails skill"
+out="$(cd "$C" && RUST_GUARDRAILS_HOME="$WORK/cold-home" .rust-guardrails/install-tools.sh --check 2>&1)"; rc=$?
+code "install-tools --check without the binary fails" "$rc" 1 "$out"
+has "install-tools --check without the binary says so" "$out" "is not installed on this machine"
 (cd "$C" && RUST_GUARDRAILS_HOME="$WORK/cold-home" .rust-guardrails/install-tools.sh --help >/dev/null 2>&1); code "install-tools --help works without the binary" "$?" 0
-yes_if "cold install-tools downloads nothing" '[ ! -e "$WORK/cold-home" ]'
+yes_if "cold --check and --help install nothing" '[ ! -e "$WORK/cold-home" ]'
 
 D="$(new_crate damaged)"
 printf '<!-- rust-guardrails:start -->\nold\n\n## Deploy rules\nNever push on Friday.\n' >"$D/AGENTS.md"
