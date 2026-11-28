@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>rust-guardrails demo</title>
+<script src="gsap.min.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0 }
+body { background: #0f1113; color: #efe9df; font-family: "Inter", "DejaVu Sans", sans-serif }
+#stage { position: relative; width: 1200px; height: 675px; overflow: hidden;
+  background: #121416 }
+.mono { font-family: "JetBrainsMono NFM", "JetBrains Mono", "DejaVu Sans Mono", monospace }
+.layer { position: absolute; inset: 0 }
+
+/* intro and outro */
+.card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; text-align: center }
+.card img { width: 760px; filter: drop-shadow(0 18px 40px rgba(255,120,40,.25)) }
+.card h1 { font-size: 46px; font-weight: 800; letter-spacing: -1.5px }
+.card h1 em { font-style: normal; color: #ff9a57 }
+.card p { font-size: 22px; color: #b9b2a8 }
+.pill { padding: 12px 26px; border: 1px solid #5a4636; border-radius: 999px; background: #1b1714; font-size: 24px; color: #ffd2ad }
+.pill b { color: #ff9a57; font-weight: 400 }
+.url { font-size: 19px; color: #8f8a84 }
+
+/* main */
+header { position: absolute; left: 40px; right: 40px; top: 0; height: 62px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #2f2c29 }
+header .emblem { width: 44px; height: 44px; overflow: hidden; position: relative }
+header .emblem img { position: absolute; width: 150px; left: 50%; top: 50%; transform: translate(-50%, -50%) }
+header strong { font-size: 20px; letter-spacing: -.5px }
+nav { margin-left: auto; display: flex; gap: 10px; font-size: 15px }
+nav span { padding: 5px 12px; border-radius: 999px; color: #8c867f; border: 1px solid #2f2c29 }
+nav span.on { color: #ffd2ad; border-color: #a2603a; background: #2a1d16 }
+.caption { position: absolute; left: 40px; top: 78px; height: 44px; font-size: 27px; font-weight: 700; letter-spacing: -.6px; white-space: nowrap }
+.caption .who { display: inline-block; font-size: 14px; font-weight: 700; letter-spacing: 1px; padding: 4px 10px; border-radius: 6px; margin-right: 12px; vertical-align: 5px; background: #2b3440; color: #a9c7ea }
+.caption .who.gate { background: #3a2418; color: #ffb27e }
+
+.editor { position: absolute; left: 40px; right: 40px; top: 136px; height: 334px; border: 1px solid #34312e; border-radius: 12px; background: #17191b; overflow: hidden }
+.editor .bar { height: 38px; padding: 0 18px; display: flex; align-items: center; gap: 8px; background: #1e2023; border-bottom: 1px solid #2e2c2a; font-size: 15px; color: #a39d96 }
+.dot { width: 11px; height: 11px; border-radius: 50%; background: #3a3836 }
+.bar .file { margin-left: 10px }
+.code { position: absolute; top: 38px; left: 0; right: 0; padding: 8px 0; font-size: 21px; line-height: 28px }
+.line { height: 28px; display: flex; white-space: pre; border-left: 4px solid transparent; overflow: hidden }
+.line .n { flex: 0 0 58px; padding-right: 18px; text-align: right; color: #5c5853; font-size: 17px }
+.line.hl { background: rgba(255, 140, 70, .13); border-left-color: #ff8c46 }
+.line.bad { background: rgba(255, 92, 92, .14); border-left-color: #ff5c5c }
+.line.good { background: rgba(110, 220, 150, .12); border-left-color: #6edc96 }
+.k { color: #c7a6ff } .t { color: #7fd6c9 } .s { color: #b5d98a } .m { color: #ffd479 } .a { color: #ff8f8f } .c { color: #6f6a64 }
+.tok { border-radius: 4px; padding: 0 2px; margin: 0 -2px }
+.hl .tok { background: rgba(255,140,70,.35); color: #ffe2cc }
+.bad .tok { background: rgba(255,92,92,.30); color: #ffe0e0 }
+.good .tok { background: rgba(110,220,150,.28); color: #ddffe9 }
+
+.term { position: absolute; left: 40px; right: 40px; top: 484px; height: 160px; border: 1px solid #34312e; border-radius: 12px; background: #0b0c0d; padding: 16px 22px; font-size: 19px; line-height: 29px; overflow: hidden }
+.prompt { color: #ff9a57 }
+.cmd { display: inline-block; white-space: pre; vertical-align: bottom }
+.out { white-space: pre; color: #d9d3ca }
+.out .st.fail { color: #ff7a7a; font-weight: 700 } .out .st.pass { color: #7fe3a0; font-weight: 700 }
+.out .dim { color: #7d7871 }
+
+.stamp { position: absolute; right: 70px; top: 500px; padding: 10px 22px 8px; border: 4px solid; border-radius: 10px; font-size: 40px; font-weight: 900; letter-spacing: 2px; text-align: center; line-height: 1; background: rgba(11,12,13,.92) }
+.stamp small { display: block; font-size: 15px; font-weight: 700; letter-spacing: 1.5px; margin-top: 6px }
+.stamp.fail { color: #ff6b6b; border-color: #ff6b6b; box-shadow: 0 0 40px rgba(255,90,90,.35) }
+.stamp.pass { color: #6fe39a; border-color: #6fe39a; box-shadow: 0 0 40px rgba(110,227,154,.35) }
+</style>
+
+<div id="stage" data-composition-id="gate" data-start="0" data-duration="__DURATION__" data-width="1200" data-height="675">
+  <section id="intro" class="layer card">
+    <img src="hero.webp" alt="">
+    <h1>Your agent writes Rust. <em>Who checks it?</em></h1>
+  </section>
+
+  <section id="main" class="layer">
+    <header><div class="emblem"><img src="hero.webp" alt=""></div><strong>rust-guardrails</strong>
+      <nav><span id="nav0">1 · unwrap</span><span id="nav1">2 · bypass</span><span id="nav2">3 · fix</span></nav></header>
+    <div class="caption" id="cap0"><span class="who">AGENT</span>ships <span class="mono">.unwrap()</span> in a parser</div>
+    <div class="caption" id="cap1"><span class="who">AGENT</span>"fixes" it by silencing the lint</div>
+    <div class="caption" id="cap2"><span class="who">AGENT</span>fixes the code instead</div>
+    <div class="editor"><div class="bar mono"><i class="dot"></i><i class="dot"></i><i class="dot"></i><span class="file">src/main.rs</span></div>
+      __CODE__
+    </div>
+    <div class="term mono">__TERM__</div>
+    __STAMPS__
+  </section>
+
+  <section id="outro" class="layer card">
+    <img src="hero.webp" alt="" style="width:560px">
+    <h1>Quality rules your coding agent <em>cannot skip.</em></h1>
+    <div class="pill mono"><b>$</b> cargo install rust-guardrails</div>
+    <div class="url mono">github.com/enzodevs/rust-guardrails</div>
+  </section>
+</div>
+
+<script>
+const T = __TIMES__;
+const tl = gsap.timeline({ paused: true });
+const $ = s => document.querySelector(s);
+tl.set(['#main', '#outro', '.code', '.cmdline', '.out', '.stamp', '.caption'], { autoAlpha: 0 }, 0);
+
+// intro
+tl.fromTo('#intro img', { scale: .82, autoAlpha: 0 }, { scale: 1, autoAlpha: 1, duration: .9, ease: 'power3.out' }, .1);
+tl.fromTo('#intro h1', { y: 18, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: .6, ease: 'power2.out' }, .7);
+tl.to('#intro', { autoAlpha: 0, scale: 1.04, duration: .45, ease: 'power2.in' }, T.main - .45);
+tl.fromTo('#main', { autoAlpha: 0 }, { autoAlpha: 1, duration: .4 }, T.main - .1);
+
+T.scenes.forEach((s, i) => {
+  const prev = i - 1;
+  if (i > 0) {
+    tl.to([`#cap${prev}`, `#cmd${prev}`, `#out${prev}`, `#stamp${prev}`], { autoAlpha: 0, duration: .3 }, s.start);
+    tl.set(`#nav${prev}`, { className: '' }, s.start);
+  }
+  tl.set(`#nav${i}`, { className: 'on' }, s.start);
+  tl.fromTo(`#cap${i}`, { x: -16, autoAlpha: 0 }, { x: 0, autoAlpha: 1, duration: .45, ease: 'power2.out' }, s.start + .15);
+
+  // code
+  if (i === 0) {
+    tl.fromTo('#code0', { autoAlpha: 0, y: 10 }, { autoAlpha: 1, y: 0, duration: .5 }, s.start);
+  } else if (i === 1) {
+    tl.set('#code0', { autoAlpha: 0 }, s.start + .55);
+    tl.set('#code1', { autoAlpha: 1 }, s.start + .55);
+    tl.fromTo('#code1 .line:first-child', { height: 0 }, { height: 28, duration: .35, ease: 'power2.out' }, s.start + .55);
+    const text = $('#code1 .line:first-child .src');
+    tl.fromTo(text, { clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0% 0 0)', duration: .9, ease: 'steps(' + text.textContent.length + ')' }, s.start + .9);
+  } else {
+    tl.to('#code1', { autoAlpha: 0, duration: .35 }, s.start + .5);
+    tl.fromTo('#code2', { autoAlpha: 0 }, { autoAlpha: 1, duration: .35 }, s.start + .7);
+    tl.fromTo('#code2 .line.good', { backgroundColor: 'rgba(110,220,150,.45)' }, { backgroundColor: 'rgba(110,220,150,.12)', duration: .9, stagger: .12 }, s.start + .9);
+  }
+  if (s.flash) tl.fromTo(`#code${i} .line.hl, #code${i} .line.bad`, { backgroundColor: 'rgba(255,120,60,.5)' }, { backgroundColor: 'rgba(255,120,60,.13)', duration: .8, repeat: 1 }, s.flash);
+
+  // terminal
+  const cmd = $(`#cmd${i} .cmd`);
+  tl.set(`#cmd${i}`, { autoAlpha: 1 }, s.type - .25);
+  tl.fromTo(cmd, { clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0% 0 0)', duration: 1.1, ease: 'steps(' + cmd.textContent.length + ')' }, s.type);
+  tl.fromTo(`#out${i}`, { autoAlpha: 0, y: 6 }, { autoAlpha: 1, y: 0, duration: .25 }, s.type + 1.45);
+  tl.fromTo(`#stamp${i}`, { autoAlpha: 0, scale: 1.9, rotation: -14 }, { autoAlpha: 1, scale: 1, rotation: -6, duration: .32, ease: 'back.out(2.2)' }, s.type + 1.85);
+  if (s.fail) tl.fromTo('.editor', { x: 0 }, { keyframes: { x: [-9, 8, -6, 4, 0] }, duration: .4 }, s.type + 1.9);
+});
+
+tl.to('#main', { autoAlpha: 0, duration: .45 }, T.outro - .45);
+tl.fromTo('#outro', { autoAlpha: 0 }, { autoAlpha: 1, duration: .4 }, T.outro - .1);
+tl.fromTo('#outro img', { scale: .9 }, { scale: 1, duration: .9, ease: 'power3.out' }, T.outro - .1);
+tl.fromTo('#outro .pill', { y: 14, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: .5 }, T.outro + .5);
+tl.fromTo('#outro .url', { autoAlpha: 0 }, { autoAlpha: 1, duration: .5 }, T.outro + .8);
+window.__timelines = { gate: tl };
+</script>
+</html>

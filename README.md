@@ -47,7 +47,7 @@ crate, a workspace or a framework app.
   findings so parallel agents can split a cleanup.
 
 <p align="center">
-  <img src="docs/readme/demo.gif" width="100%" alt="Demo: check.sh fails on an unwrap, still fails with drift when the lint is switched off with an allow attribute, and passes once the parse error is propagated with ?">
+  <img src="docs/readme/demo.gif" width="100%" alt="Demo: the gate blocks an unwrap, blocks again as drift when the agent adds an allow attribute to silence the lint, and passes once the parse error is propagated with ?">
 </p>
 
 ## ⚡ Quick start
